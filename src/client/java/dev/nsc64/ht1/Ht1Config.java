@@ -31,7 +31,7 @@ public final class Ht1Config {
 
     // aim / human
     public boolean humanize = true;
-    public double aimSpeed = 55.0;      // max degrees per tick
+    public double aimSpeed = 32.0;      // max degrees per tick
     public double aimAccuracy = 0.85;   // 0..1, 1 = dead center of hitbox
     public double prediction = 0.6;     // 0..1 lead of the target's velocity
 
@@ -72,11 +72,14 @@ public final class Ht1Config {
         Properties props = new Properties();
         try (InputStream in = Files.newInputStream(p)) {
             props.load(in);
-            // one-time migration of tuning defaults from before v2
+            // one-time migrations of tuning defaults
             if (!props.containsKey("cfgVersion")) {
                 c.targetRange = 10.0;
-                c.aimSpeed = 55.0;
                 c.prediction = 0.6;
+            }
+            if (!"3".equals(props.getProperty("cfgVersion"))) {
+                // v3: aim speed slowed to human levels (was 28/55)
+                c.aimSpeed = 32.0;
             }
             c.enabled = bool(props, "enabled", c.enabled);
             c.hud = bool(props, "hud", c.hud);
@@ -114,7 +117,7 @@ public final class Ht1Config {
 
     public void save() {
         Properties props = new Properties();
-        props.setProperty("cfgVersion", "2");
+        props.setProperty("cfgVersion", "3");
         props.setProperty("enabled", String.valueOf(enabled));
         props.setProperty("hud", String.valueOf(hud));
         props.setProperty("hudX", String.valueOf(hudX));

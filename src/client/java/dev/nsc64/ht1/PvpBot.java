@@ -283,6 +283,8 @@ public final class PvpBot {
             critJumpTick = -1;
             totemForTarget = -1;
             airborneSince = -1;
+            // human reaction time before the first swing on a new target
+            attackDelayUntil = now + (cfg.humanize ? 2 + RNG.nextInt(4) : 0);
             threshold = rollThreshold();
             if (target == null) {
                 fleeing = false;
@@ -592,8 +594,11 @@ public final class PvpBot {
             float absPitch = Math.abs(Mth.wrapDegrees(wantPitch - p.getXRot()));
             float gainYaw = absYaw > 25 ? 0.85f : 0.6f + RNG.nextFloat() * 0.15f;
             float gainPitch = absPitch > 20 ? 0.9f : 0.65f + RNG.nextFloat() * 0.15f;
-            yaw = approachAngle(p.getYRot(), wantYaw, (float) cfg.aimSpeed, gainYaw);
-            pitch = approachAngle(p.getXRot(), wantPitch, (float) cfg.aimSpeed, gainPitch);
+            // hard human caps: no 55-degree snaps, ever
+            float capYaw = Math.min((float) cfg.aimSpeed, 30f);
+            float capPitch = Math.min((float) cfg.aimSpeed, 18f);
+            yaw = approachAngle(p.getYRot(), wantYaw, capYaw, gainYaw);
+            pitch = approachAngle(p.getXRot(), wantPitch, capPitch, gainPitch);
             // micro tremor
             yaw += (RNG.nextFloat() - 0.5f) * 0.2f;
             pitch += (RNG.nextFloat() - 0.5f) * 0.15f;
@@ -749,7 +754,10 @@ public final class PvpBot {
         Ht1Config cfg = Ht1Client.config;
         float cd = p.getAttackStrengthScale(0.5f);
         boolean facing = isFacing(p, t);
-        boolean inReach = eyeDistance(p, t) <= cfg.attackRange + 0.3;
+        // Never attack past vanilla's 3-block reach (that's what gets you
+        // accused of a reach hack); jitter it a little so it isn't robotic.
+        double reach = Math.min(cfg.attackRange, 2.9) - (cfg.humanize ? RNG.nextDouble() * 0.1 : 0);
+        boolean inReach = eyeDistance(p, t) <= reach;
         boolean los = p.hasLineOfSight(t);
         boolean vulnerable = !(t instanceof LivingEntity le) || le.hurtTime <= 1;
 
@@ -787,11 +795,20 @@ public final class PvpBot {
         if (airborneSince >= 0 && falling) {
             want = Math.min(want, 0.8f);
         }
+        boolean targetEating = t instanceof LivingEntity el && el.isUsingItem() && !el.isBlocking();
+        boolean targetWeak = t instanceof LivingEntity wl && wl.getHealth() <= 6;
+        if (targetEating || targetWeak) {
+            want = Math.min(want, 0.85f); // punish eating, finish the wounded
+        }
 
         boolean canHit = cd >= want && facing && inReach && los && !blockHold
                 && (vulnerable || cd >= 0.99f);
         canHitNow = cd >= 0.9f && facing && inReach && vulnerable && los;
 
+        if (canHit && now < attackDelayUntil) {
+            stateLine = "reacting"; // human reaction time, only ever a few ticks
+            return;
+        }
         if (canHit) {
             mc.gameMode.attack(p, t);
             p.swing(InteractionHand.MAIN_HAND);
@@ -810,6 +827,8 @@ public final class PvpBot {
             lastAttackWasCrit = wasCrit;
             critJumpCooldownUntil = now + 6;
             threshold = rollThreshold();
+            // occasionally hold the next swing one tick, like a hand
+            attackDelayUntil = now + (cfg.humanize && RNG.nextInt(4) == 0 ? 1 : 0);
             aimRefreshTick = 0;
             stateLine = wasCrit ? "crit hit!" : "hit";
         } else if (!vulnerable) {
