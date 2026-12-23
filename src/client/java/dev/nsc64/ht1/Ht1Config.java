@@ -17,6 +17,7 @@ public final class Ht1Config {
 
     // master
     public boolean enabled = false;
+    public Tier tier = Tier.HT1;
     public boolean hud = true;
     public int hudX = 4;
     public int hudY = 4;
@@ -82,6 +83,7 @@ public final class Ht1Config {
                 c.aimSpeed = 32.0;
             }
             c.enabled = bool(props, "enabled", c.enabled);
+            c.tier = Tier.byName(props.getProperty("tier", c.tier.name()));
             c.hud = bool(props, "hud", c.hud);
             c.hudX = intVal(props, "hudX", c.hudX);
             c.hudY = intVal(props, "hudY", c.hudY);
@@ -119,6 +121,7 @@ public final class Ht1Config {
         Properties props = new Properties();
         props.setProperty("cfgVersion", "3");
         props.setProperty("enabled", String.valueOf(enabled));
+        props.setProperty("tier", tier.name());
         props.setProperty("hud", String.valueOf(hud));
         props.setProperty("hudX", String.valueOf(hudX));
         props.setProperty("hudY", String.valueOf(hudY));

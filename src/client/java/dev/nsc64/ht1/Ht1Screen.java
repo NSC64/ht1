@@ -73,7 +73,8 @@ public final class Ht1Screen extends Screen {
                 toggle(right, y, "Humanize", c.humanize, v -> c.humanize = v); y += ROW;
                 toggle(right, y, "Flee from mobs too", c.fleeFromMobs, v -> c.fleeFromMobs = v); y += ROW;
                 toggle(right, y, "Auto weapon", c.autoWeapon, v -> c.autoWeapon = v); y += ROW;
-                toggle(right, y, "Auto totem", c.autoTotem, v -> c.autoTotem = v);
+                toggle(right, y, "Auto totem", c.autoTotem, v -> c.autoTotem = v); y += ROW;
+                tierRow(right, y);
                 break;
             case 1:
                 slider(left, y, "Attack range", 2.0, 6.0, c.attackRange, v -> c.attackRange = v); y += ROW;
@@ -106,6 +107,22 @@ public final class Ht1Screen extends Screen {
             save();
             rebuildWidgets();
         }).bounds(this.width / 2 + 2, this.height - 30, 98, 20).build());
+    }
+
+    private void tierRow(int x, int y) {
+        Tier t = cfg().tier;
+        addRenderableWidget(Button.builder(Component.literal("<"), b -> {
+            Ht1Client.config.tier = t.stronger();
+            save();
+            rebuildWidgets();
+        }).bounds(x, y, 20, ROW_H).build());
+        addRenderableWidget(Button.builder(Component.literal("Tier: " + t.name()), b -> {
+        }).bounds(x + 24, y, COL - 48, ROW_H).build());
+        addRenderableWidget(Button.builder(Component.literal(">"), b -> {
+            Ht1Client.config.tier = t.weaker();
+            save();
+            rebuildWidgets();
+        }).bounds(x + COL - 20, y, 20, ROW_H).build());
     }
 
     private void toggle(int x, int y, String label, boolean value, java.util.function.Consumer<Boolean> setter) {

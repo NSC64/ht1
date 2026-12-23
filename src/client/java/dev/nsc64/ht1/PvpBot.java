@@ -43,6 +43,10 @@ public final class PvpBot {
     // input handoff
     private static Inputs current;
 
+    private static Tier tier() {
+        return Ht1Client.config.tier;
+    }
+
     // combat state
     private static Entity target;
     private static int combo;
@@ -154,7 +158,7 @@ public final class PvpBot {
     }
 
     private static boolean predictShield() {
-        if (!(target instanceof Player)) {
+        if (!tier().allows(6) || !(target instanceof Player)) {
             return false;
         }
         OpponentModel m = OPPONENTS.get(target.getId());
@@ -162,12 +166,12 @@ public final class PvpBot {
     }
 
     private static boolean predictJump() {
-        return target instanceof Player && OPPONENTS.containsKey(target.getId())
+        return tier().allows(6) && target instanceof Player && OPPONENTS.containsKey(target.getId())
                 && OPPONENTS.get(target.getId()).jumpSamples >= 3;
     }
 
     private static boolean predictRetreat() {
-        return target instanceof Player && OPPONENTS.containsKey(target.getId())
+        return tier().allows(6) && target instanceof Player && OPPONENTS.containsKey(target.getId())
                 && OPPONENTS.get(target.getId()).retreatAfterHit >= 3;
     }
 
@@ -336,7 +340,7 @@ public final class PvpBot {
             // Comboed and low: pearl out (one tick after the slot switch so
             // the server has the right held item).
             if (now - lastHitTakenTick < 20 && p.getHealth() < 10 && now >= pearlCooldownUntil
-                    && findHotbarItem(p, Items.ENDER_PEARL) >= 0) {
+                    && tier().allows(5) && findHotbarItem(p, Items.ENDER_PEARL) >= 0) {
                 selectSlot(p, findHotbarItem(p, Items.ENDER_PEARL));
                 pendingPearlTick = now + 2;
                 pearlCooldownUntil = now + 80;
@@ -383,7 +387,10 @@ public final class PvpBot {
             airborneSince = -1;
             sHoldUntil = 0; // a new opponent is never a reason to keep holding S
             // human reaction time before the first swing on a new target
-            attackDelayUntil = now + (cfg.humanize ? 2 + RNG.nextInt(4) : 0);
+            Tier tr = tier();
+            attackDelayUntil = now + (cfg.humanize
+                    ? tr.reactionMin() + RNG.nextInt(Math.max(1, tr.reactionMax() - tr.reactionMin() + 1))
+                    : 0);
             threshold = rollThreshold();
             if (target == null) {
                 fleeing = false;
@@ -489,7 +496,7 @@ public final class PvpBot {
         }
         if (turnbackUntil == 0 && target instanceof Player && now >= turnbackCooldownUntil
                 && lastDistance > 3.0 && lastDistance < 4.5 && lastCooldown > 0.8f
-                && RNG.nextInt(100) < 5) {
+                && tier().allows(8) && RNG.nextInt(100) < 5) {
             turnbackUntil = now + 5;
             turnbackCooldownUntil = now + 120;
         }
@@ -801,8 +808,9 @@ public final class PvpBot {
             float gainYaw = absYaw > 25 ? 0.85f : 0.6f + RNG.nextFloat() * 0.15f;
             float gainPitch = absPitch > 20 ? 0.9f : 0.65f + RNG.nextFloat() * 0.15f;
             // hard human caps: no 55-degree snaps, ever
-            float capYaw = Math.min((float) cfg.aimSpeed, 30f);
-            float capPitch = Math.min((float) cfg.aimSpeed, 18f);
+            float aimCap = (float) Math.min(cfg.aimSpeed, tier().aimCap());
+            float capYaw = Math.min(aimCap, 30f);
+            float capPitch = Math.min(aimCap, 18f);
             yaw = approachAngle(p.getYRot(), wantYaw, capYaw, gainYaw);
             pitch = approachAngle(p.getXRot(), wantPitch, capPitch, gainPitch);
             // micro tremor
@@ -940,7 +948,8 @@ public final class PvpBot {
 
     private static void manageShield(Minecraft mc, LocalPlayer p, Entity t, int now) {
         Ht1Config cfg = Ht1Client.config;
-        if (!cfg.shield || !p.getOffhandItem().is(Items.SHIELD) || now < ourShieldDisabledUntil) {
+        if (!cfg.shield || !tier().allows(3) || !p.getOffhandItem().is(Items.SHIELD)
+                || now < ourShieldDisabledUntil) {
             return;
         }
         boolean near = lastDistance < 3.6;
@@ -1032,7 +1041,7 @@ public final class PvpBot {
                 && lastDistance < 3.5) {
             if (hpAdvantage && p.onGround() && RNG.nextFloat() < 0.5f) {
                 current.jump = true;
-            } else if (!hpAdvantage) {
+            } else if (!hpAdvantage && tier().allows(6)) {
                 dodgeUntil = now + 5;
             }
         }
@@ -1044,7 +1053,7 @@ public final class PvpBot {
         // Uppercut: sprint-jump at them from just out of reach; the burst of
         // speed closes the gap faster than they expect.
         if (p.onGround() && now > sprintOffUntil && lastDistance > 2.9 && lastDistance < 4.5
-                && RNG.nextFloat() < 0.25f) {
+                && tier().allows(5) && RNG.nextFloat() < 0.25f) {
             current.jump = true;
         }
 
@@ -1058,7 +1067,7 @@ public final class PvpBot {
         if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.75f
                 && lastDistance > 2.0 && lastDistance < 3.4 && !targetHasIFrames && !jumpRead
                 && !(oppCanHit && lastDistance < 2.8) && !hpAdvantage
-                && RNG.nextFloat() < 0.6f) {
+                && tier().allows(4) && RNG.nextFloat() < 0.6f) {
             critJumpTick = now;
             current.jump = true;
         }
@@ -1081,7 +1090,7 @@ public final class PvpBot {
         }
         // "Kit" hit: a sub-90% charge swing on an airborne target freezes their
         // knockback vector, keeping them inside our reach for the ground combo.
-        if (airborneSince >= 0 && cd >= 0.55f && cd < 0.9f && RNG.nextFloat() < 0.2f) {
+        if (airborneSince >= 0 && cd >= 0.55f && cd < 0.9f && tier().allows(7) && RNG.nextFloat() < 0.2f) {
             want = Math.min(want, 0.55f);
         }
         boolean targetEating = t instanceof LivingEntity el && el.isUsingItem() && !el.isBlocking();
@@ -1133,6 +1142,12 @@ public final class PvpBot {
 
         if (canHit && now < attackDelayUntil) {
             stateLine = "reacting"; // human reaction time, only ever a few ticks
+            return;
+        }
+        if (canHit && RNG.nextDouble() < tier().missChance()) {
+            // lower tiers flinch: a beat of hesitation instead of the swing
+            attackDelayUntil = now + 2 + RNG.nextInt(2);
+            stateLine = "hesitating";
             return;
         }
         if (canHit) {

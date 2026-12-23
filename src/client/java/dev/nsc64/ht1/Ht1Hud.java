@@ -114,6 +114,8 @@ public final class Ht1Hud {
 
         g.drawString(mc.font, "HT1", tx, ty, 0xFFFFFFFF, true);
         g.drawString(mc.font, title, tx + 20, ty, accent, true);
+        String tier = "tier " + cfg.tier.name();
+        g.drawString(mc.font, tier, x + PANEL_W - PAD - mc.font.width(tier), ty, 0xFF888888, true);
         ty += LINE;
 
         if (targetLine != null) {
