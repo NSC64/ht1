@@ -129,10 +129,7 @@ public final class PvpBot {
     private static boolean prevTargetOnGround;
     private static String readLabel = "";
 
-    // brainrot flicks
-    private static int nextFlick;
-    private static float flickOffset;
-    private static int spinUntil;
+
 
     private static OpponentModel modelFor(Entity e) {
         OpponentModel m = OPPONENTS.get(e.getId());
@@ -426,6 +423,19 @@ public final class PvpBot {
             prevOppSwingTime = opp.swingTime;
         }
 
+        // ---- pre-gap: absorption buffer before engaging a player ----
+        if (cfg.pregap && target instanceof Player && lastDistance > 6
+                && p.getAbsorptionAmount() <= 0 && !consuming && p.getHealth() >= 10) {
+            int slot = findGappleSlot(p);
+            if (slot >= 0) {
+                selectSlot(p, slot);
+                if (!p.isUsingItem()) {
+                    mc.gameMode.useItem(p, InteractionHand.MAIN_HAND);
+                    rightClickFlashUntil = now + 2;
+                }
+            }
+        }
+
         // ---- low health: short retreat, or a defensive fight ----
         // Retreat is the exception, not the rule: only near death, only
         // briefly, and only while the opponent keeps pressing. Otherwise
@@ -712,22 +722,6 @@ public final class PvpBot {
             yaw = wantYaw;
             pitch = wantPitch;
         }
-        if (cfg.humanize) {
-            // brainrot: rare quick glance, and a very rare 360 while combo-ing
-            if (now >= nextFlick) {
-                nextFlick = now + 80 + RNG.nextInt(160);
-                flickOffset = (RNG.nextFloat() - 0.5f) * 36f;
-            }
-            if (spinUntil <= now && combo > 0 && airborneSince >= 0 && RNG.nextInt(500) == 0) {
-                spinUntil = now + 4;
-            }
-            if (spinUntil > now) {
-                yaw += 90f; // 4 ticks = full 360
-            } else {
-                yaw += flickOffset;
-            }
-            flickOffset *= 0.55f;
-        }
         p.setYRot(yaw);
         p.setXRot(Mth.clamp(pitch, -90, 90));
         p.yRotO = p.getYRot();
@@ -846,7 +840,8 @@ public final class PvpBot {
         // Raise the shield while they're about to be able to hit again
         // (cooldown almost back) or while our own attack isn't ready.
         boolean theyCanSoon = oppSwingAge >= 6 && oppSwingAge < OPP_SWORD_COOLDOWN + 2;
-        boolean wantBlock = near && (lastCooldown < 0.55f || targetBlocking || theyCanSoon
+        boolean wantBlock = near && lastCooldown < 0.9f
+                && (lastCooldown < 0.55f || targetBlocking || theyCanSoon
                 || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
         if (wantBlock && !p.isBlocking() && now - lastUseItemTick >= 4) {
             lastUseItemTick = now;
@@ -868,6 +863,9 @@ public final class PvpBot {
     private static float rollThreshold() {
         if (!Ht1Client.config.humanize) {
             return 0.95f;
+        }
+        if (RNG.nextInt(20) == 0) {
+            return 0.99f; // occasional hesitation: waits for a near-full charge
         }
         return 0.86f + RNG.nextFloat() * 0.12f;
     }
@@ -913,8 +911,11 @@ public final class PvpBot {
         boolean targetHasIFrames = t instanceof LivingEntity le && le.hurtTime > 5;
         // Read: they jump at us when we get close -> don't gift them an early crit.
         boolean jumpRead = predictJump() && lastDistance < 3.2;
+        // Don't jump into someone who can still hit you: they just hit us mid-jump.
+        boolean oppCanHit = oppSwingAge >= OPP_SWORD_COOLDOWN - 2;
         if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.75f
                 && lastDistance > 2.0 && lastDistance < 3.4 && !targetHasIFrames && !jumpRead
+                && !(oppCanHit && lastDistance < 2.8)
                 && RNG.nextFloat() < 0.6f) {
             critJumpTick = now;
             current.jump = true;
@@ -1083,6 +1084,20 @@ public final class PvpBot {
 
     static boolean isGapple(ItemStack s) {
         return s.is(Items.GOLDEN_APPLE) || s.is(Items.ENCHANTED_GOLDEN_APPLE);
+    }
+
+    private static int findGappleSlot(LocalPlayer p) {
+        for (int i = 0; i < 9; i++) {
+            if (p.getInventory().getItem(i).is(Items.ENCHANTED_GOLDEN_APPLE)) {
+                return i;
+            }
+        }
+        for (int i = 0; i < 9; i++) {
+            if (p.getInventory().getItem(i).is(Items.GOLDEN_APPLE)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static int findPotionSlot(LocalPlayer p) {

@@ -48,10 +48,10 @@ public final class Ht1Config {
     public boolean autoWeapon = true;
     public boolean autoTotem = true;
     public boolean heal = true;
+    public boolean pregap = true;
     public double healAt = 14.0;
     public double fleeAt = 6.0;
     public boolean fleeFromMobs = false;
-    public boolean pregap = true;
 
     private static final String[] KEYS = {
             // name, type handled by reflection below
@@ -105,10 +105,10 @@ public final class Ht1Config {
             c.autoWeapon = bool(props, "autoWeapon", c.autoWeapon);
             c.autoTotem = bool(props, "autoTotem", c.autoTotem);
             c.heal = bool(props, "heal", c.heal);
+            c.pregap = bool(props, "pregap", c.pregap);
             c.healAt = dbl(props, "healAt", c.healAt);
             c.fleeAt = dbl(props, "fleeAt", c.fleeAt);
             c.fleeFromMobs = bool(props, "fleeFromMobs", c.fleeFromMobs);
-            c.pregap = bool(props, "pregap", c.pregap);
         } catch (IOException e) {
             Ht1Client.LOGGER.warn("[ht1] could not read config: {}", e.toString());
         }
@@ -142,10 +142,10 @@ public final class Ht1Config {
         props.setProperty("autoWeapon", String.valueOf(autoWeapon));
         props.setProperty("autoTotem", String.valueOf(autoTotem));
         props.setProperty("heal", String.valueOf(heal));
+        props.setProperty("pregap", String.valueOf(pregap));
         props.setProperty("healAt", String.valueOf(healAt));
         props.setProperty("fleeAt", String.valueOf(fleeAt));
         props.setProperty("fleeFromMobs", String.valueOf(fleeFromMobs));
-        props.setProperty("pregap", String.valueOf(pregap));
         try {
             Files.createDirectories(path().getParent());
             try (OutputStream out = Files.newOutputStream(path())) {

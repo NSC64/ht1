@@ -84,6 +84,7 @@ public final class Ht1Screen extends Screen {
                 break;
             case 2:
                 toggle(left, y, "Heal (eat / potion)", c.heal, v -> c.heal = v); y += ROW;
+                toggle(left, y, "Pre-gap vs players", c.pregap, v -> c.pregap = v); y += ROW;
                 slider(left, y, "Heal at HP", 2.0, 20.0, c.healAt, v -> c.healAt = v); y += ROW;
                 slider(left, y, "Flee at HP", 1.0, 16.0, c.fleeAt, v -> c.fleeAt = v);
                 break;
