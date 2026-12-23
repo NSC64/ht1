@@ -87,6 +87,7 @@ public final class PvpBot {
     private static double distAtOurHit;
     private static boolean predictedShieldNow;
     private static int dodgeUntil;
+    private static int wantOverrideTrade;
     private static int ourPing = -1;
     private static int targetPing = -1;
     private static int pingUpdatedTick;
@@ -780,10 +781,14 @@ public final class PvpBot {
         Vec3 predicted = base.add(t.getDeltaMovement().scale(lead));
 
         // The aim BASE tracks the target every tick (no lag); only the
-        // human error wanders, refreshed every few ticks.
-        double jitter = (1.0 - cfg.aimAccuracy) * (t.getBbWidth() * 0.5);
+        // human error wanders, refreshed every few ticks. Lower tiers have
+        // much bigger error and staler updates - a bad player, not an aimbot.
+        double tierAcc = tier().rank / 10.0;
+        double effectiveAccuracy = cfg.aimAccuracy * (0.3 + 0.7 * tierAcc);
+        double jitter = (1.0 - effectiveAccuracy) * (t.getBbWidth() * 0.5 + 0.2);
+        int refreshGap = 2 + (10 - tier().rank) / 3;
         if (cfg.humanize && (aimError == null || now >= aimRefreshTick)) {
-            aimRefreshTick = now + 2 + RNG.nextInt(3);
+            aimRefreshTick = now + refreshGap + RNG.nextInt(2);
             aimError = new Vec3(
                     (RNG.nextDouble() - 0.5) * jitter,
                     (RNG.nextDouble() - 0.5) * jitter * 0.8,
@@ -1034,6 +1039,19 @@ public final class PvpBot {
         boolean rising = !p.onGround() && p.getDeltaMovement().y > 0.02;
         boolean hpAdvantage = t instanceof LivingEntity hl && p.getHealth() > hl.getHealth() + 4;
 
+        // Anti-crit: never just eat jump crits.
+        //  - they are coming DOWN at us: hit them first with a sprint hit
+        //    (a normal hit while they're airborne pushes them away before
+        //    their crit resolves), or crouch so their head-aim misses
+        if (airborneSince >= 0 && t instanceof LivingEntity vf && vf.getDeltaMovement().y < -0.02
+                && lastDistance < 3.2) {
+            if (p.onGround() && cd >= 0.8f) {
+                wantOverrideTrade = now + 3;
+            } else if (p.onGround() && tier().allows(4)) {
+                dodgeUntil = now + 4;
+            }
+        }
+
         // Vertical mixups against an opponent who jumped at us:
         //  - ahead on HP: match the jump (QZ protocol) and lead with sprint hits
         //  - behind on HP: crouch-dodge; the lowered head hurtbox negates their crit
@@ -1136,6 +1154,9 @@ public final class PvpBot {
         // previous one (a classic killaura/aim flag), so wait for a settled
         // rotation.
         boolean aimSettled = Math.abs(Mth.wrapDegrees(p.getYRot() - yawAtTickStart)) <= 5f;
+        if (now < wantOverrideTrade) {
+            want = Math.min(want, 0.8f); // trade into their falling crit
+        }
         boolean canHit = cd >= want && facing && inReach && los && !blockHold && aimSettled
                 && (vulnerable || cd >= 0.99f);
         canHitNow = cd >= 0.9f && facing && inReach && vulnerable && los && aimSettled;
