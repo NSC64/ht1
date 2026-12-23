@@ -318,7 +318,7 @@ public final class PvpBot {
             }
             if (opp.swingTime < prevOppSwingTime) {
                 oppSwingAge = 0; // new swing started
-            } else {
+            } else if (oppSwingAge < 99) {
                 oppSwingAge++;
             }
             prevOppSwingTime = opp.swingTime;
@@ -479,43 +479,20 @@ public final class PvpBot {
             current.sprint = now > sprintOffUntil;
         }
 
+        // Keep it simple and aggressive: always close to sword reach and
+        // stay there. The opponent's cooldown only drives the shield, not
+        // whether we approach (hovering at the edge just whiffs forever).
         if (critJumpTick >= 0) {
             // crit-spacing: jump TOWARD them, not away
             current.forward = true;
-            current.backward = false;
-        } else if (p.hurtTime > 0) {
-            // just hit: push in for the p-crit / hit-select instead of backing off
+        } else if (dist > 2.6) {
             current.forward = true;
-            current.backward = false;
-        } else if (dist > 3.4) {
-            current.forward = true;
-        } else if (pushing) {
-            current.forward = true; // no-KB crit / disable counter: stay glued
         } else if (dist < 1.2) {
             // walk through them (inside the hitbox) instead of moonwalking
             current.forward = true;
             current.left = strafeDir > 0;
             current.right = strafeDir < 0;
         } else {
-            // In-and-out spacing, driven by their cooldown:
-            //  - they just swung / are passive -> press in
-            //  - they can hit again -> stay just outside their reach
-            //  - their cooldown is charging -> stay in our reach
-            boolean oppCanHit = oppSwingAge >= OPP_SWORD_COOLDOWN - 2 && oppSwingAge < 40;
-            boolean oppJustSwung = oppSwingAge <= 5;
-            boolean oppPassive = oppSwingAge > 25;
-            if (dist > 3.3) {
-                current.forward = true;
-            } else if (oppJustSwung || oppPassive || punish || pushing) {
-                current.forward = true;
-            } else if (oppCanHit) {
-                // Hold the edge and strafe - never moonwalk.
-                if (dist < 1.2) {
-                    current.forward = true; // walk through them
-                }
-            } else if (dist > 2.4) {
-                current.forward = true; // their cooldown is down: press
-            }
             if (cfg.strafe && now >= strafePauseUntil) {
                 current.left = strafeDir > 0;
                 current.right = strafeDir < 0;
@@ -845,9 +822,13 @@ public final class PvpBot {
             want = Math.min(want, 0.85f); // they just swung: they can't hit back
         }
 
-        canHitNow = cd >= 0.9f && facing && inReach && targetVulnerable && p.hasLineOfSight(t);
-        if (!reacting && cd >= want && facing && inReach && !blockHold
-                && critSatisfied && targetVulnerable && p.hasLineOfSight(t)) {
+        boolean los = p.hasLineOfSight(t);
+        canHitNow = cd >= 0.9f && facing && inReach && targetVulnerable && los;
+        // Fail-open: a fully charged crosshair on a visible target in reach
+        // always swings, whatever the fancy tech logic thinks.
+        boolean forced = cd >= 0.99f && facing && inReach && targetVulnerable && los;
+        if (!reacting && (forced || (cd >= want && facing && inReach && !blockHold
+                && critSatisfied && targetVulnerable && los))) {
             if (now < attackDelayUntil) {
                 stateLine = "delaying";
                 return;
@@ -882,6 +863,8 @@ public final class PvpBot {
             stateLine = "waiting (iframes)";
         } else if (blockHold) {
             stateLine = "going behind shield";
+        } else if (!los) {
+            stateLine = "no line of sight";
         } else if (cd < want) {
             stateLine = "cooldown";
         } else if (!inReach) {
@@ -910,7 +893,7 @@ public final class PvpBot {
         if (len < 0.001) {
             return true;
         }
-        return p.getLookAngle().dot(to.scale(1 / len)) > 0.8;
+        return p.getLookAngle().dot(to.scale(1 / len)) > 0.7;
     }
 
     private static double eyeDistance(LocalPlayer p, Entity t) {
