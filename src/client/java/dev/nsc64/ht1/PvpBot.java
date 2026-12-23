@@ -3,7 +3,6 @@ package dev.nsc64.ht1;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.component.DataComponents;
-import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
@@ -84,6 +83,7 @@ public final class PvpBot {
     private static boolean predictedShieldNow;
     private static int lastUseItemTick = -10;
     private static int consumeAttemptTick = -10;
+    private static int slotSwitchedTick = -10;
 
     // opponent cooldown model, inferred from their swing animation
     // (LivingEntity.swingTime) and from hits we take. A sword is ready
@@ -582,15 +582,6 @@ public final class PvpBot {
         boolean pushing = now < noKbUntil || now < disableCounterUntil;
         boolean comboing = now - lastHitTick < 8;
 
-        // Sprint: a crit needs no sprint UNLESS we're in the sprint-crit
-        // chain (sprint held after a sprint-knockback attack). Sprint only
-        // matters while moving forward, so leaving it on is harmless.
-        if (critJumpTick >= 0) {
-            current.sprint = now < sprintCritChainUntil;
-        } else {
-            current.sprint = now > sprintOffUntil;
-        }
-
         // Keep it simple and aggressive: always close to sword reach and
         // stay there. The opponent's cooldown only drives the shield, not
         // whether we approach (hovering at the edge just whiffs forever).
@@ -636,6 +627,10 @@ public final class PvpBot {
             current.jump = true;
             nextCollisionJump = now + 8;
         }
+        // Sprint only while actually moving - the server never sees a
+        // sprinting-but-standing player from a vanilla client.
+        boolean wantSprint = critJumpTick >= 0 ? now < sprintCritChainUntil : now > sprintOffUntil;
+        current.sprint = wantSprint && (current.forward || current.left || current.right);
     }
 
     /**
@@ -800,10 +795,11 @@ public final class PvpBot {
         if (p.getInventory().getSelectedSlot() == slot) {
             return;
         }
+        // The game sends the SetCarriedItem packet itself on its next tick;
+        // sending it here too looks like a duplicate/invalid packet to
+        // anticheats. Just switch locally and give the sync one tick.
         p.getInventory().setSelectedSlot(slot);
-        if (Minecraft.getInstance().getConnection() != null) {
-            Minecraft.getInstance().getConnection().send(new ServerboundSetCarriedItemPacket(slot));
-        }
+        slotSwitchedTick = currentTick;
     }
 
     private static void manageTotem(LocalPlayer p, Entity t) {
@@ -812,6 +808,9 @@ public final class PvpBot {
         }
         if (!p.getOffhandItem().isEmpty()) {
             return;
+        }
+        if (p.containerMenu != p.inventoryMenu) {
+            return; // a chest etc. is open: the container id would be wrong
         }
         Inventory inv = p.getInventory();
         for (int i = 0; i < 36; i++) {
@@ -843,7 +842,7 @@ public final class PvpBot {
         boolean wantBlock = near && lastCooldown < 0.9f
                 && (lastCooldown < 0.55f || targetBlocking || theyCanSoon
                 || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
-        if (wantBlock && !p.isBlocking() && now - lastUseItemTick >= 4) {
+        if (wantBlock && !p.isBlocking() && now - lastUseItemTick >= 4 && now - slotSwitchedTick >= 1) {
             lastUseItemTick = now;
             mc.gameMode.useItem(p, InteractionHand.OFF_HAND);
             rightClickFlashUntil = now + 2;
@@ -1024,7 +1023,7 @@ public final class PvpBot {
         if (to.lengthSqr() < 0.25) {
             return true; // touching or inside: can always hit
         }
-        return p.getLookAngle().dot(to.normalize()) > 0.6;
+        return p.getLookAngle().dot(to.normalize()) > 0.75;
     }
 
     private static double eyeDistance(LocalPlayer p, Entity t) {
@@ -1140,12 +1139,12 @@ public final class PvpBot {
         }
         selectSlot(p, slot);
         int now = p.tickCount;
-        if (!p.isUsingItem() && now - lastUseItemTick >= 2) {
+        if (!p.isUsingItem() && now - lastUseItemTick >= 4 && now - slotSwitchedTick >= 1) {
             lastUseItemTick = now;
             consumeAttemptTick = now;
             mc.gameMode.useItem(p, InteractionHand.MAIN_HAND);
             rightClickFlashUntil = now + 2;
-        } else if (!p.isUsingItem() && now - consumeAttemptTick > 6) {
+        } else if (!p.isUsingItem() && now - consumeAttemptTick > 8) {
             // the item refused to start (not edible right now): give up
             stopHealing(p);
         }
