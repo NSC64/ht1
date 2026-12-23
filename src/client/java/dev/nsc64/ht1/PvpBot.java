@@ -88,6 +88,8 @@ public final class PvpBot {
     private static int pingUpdatedTick;
     private static int turnbackUntil;
     private static int turnbackCooldownUntil;
+    private static int pearlCooldownUntil;
+    private static int pendingPearlTick;
     private static int lastUseItemTick = -10;
     private static int consumeAttemptTick = -10;
     private static int slotSwitchedTick = -10;
@@ -331,6 +333,14 @@ public final class PvpBot {
                 sHoldUntil = now + 6;
                 sHoldCooldownUntil = now + 100;
             }
+            // Comboed and low: pearl out (one tick after the slot switch so
+            // the server has the right held item).
+            if (now - lastHitTakenTick < 20 && p.getHealth() < 10 && now >= pearlCooldownUntil
+                    && findHotbarItem(p, Items.ENDER_PEARL) >= 0) {
+                selectSlot(p, findHotbarItem(p, Items.ENDER_PEARL));
+                pendingPearlTick = now + 2;
+                pearlCooldownUntil = now + 80;
+            }
             lastHitTakenTick = now;
             if (target instanceof Player) {
                 modelFor(target).hitSamples++;
@@ -444,6 +454,15 @@ public final class PvpBot {
                 oppSwingAge++;
             }
             prevOppSwingTime = opp.swingTime;
+        }
+
+        // fire a queued pearl throw
+        if (pendingPearlTick > 0 && now >= pendingPearlTick) {
+            pendingPearlTick = 0;
+            if (p.getMainHandItem().is(Items.ENDER_PEARL)) {
+                mc.gameMode.useItem(p, InteractionHand.MAIN_HAND);
+                rightClickFlashUntil = now + 2;
+            }
         }
 
         // ---- ping (read from the tab list, refreshed once a second) ----
@@ -603,6 +622,9 @@ public final class PvpBot {
                 score = d;
             } else {
                 continue;
+            }
+            if (e == target) {
+                score *= 0.35; // stickiness: don't lose focus mid-fight
             }
             if (score < bestScore) {
                 bestScore = score;
@@ -842,7 +864,24 @@ public final class PvpBot {
     }
 
     private static double swordScore(ItemStack s) {
-        return !s.isEmpty() && s.is(ItemTags.SWORDS) ? 10 + materialScore(s) : -1;
+        if (s.isEmpty() || !s.is(ItemTags.SWORDS)) {
+            return -1;
+        }
+        double score = 10 + materialScore(s);
+        if (hasKnockback(s)) {
+            // KB sword applies combo pressure; prefer it while they're airborne.
+            score += airborneSince >= 0 ? 4 : 1;
+        }
+        return score;
+    }
+
+    private static boolean hasKnockback(ItemStack s) {
+        for (var e : s.getEnchantments().entrySet()) {
+            if (e.getKey().is(net.minecraft.world.item.enchantment.Enchantments.KNOCKBACK)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int materialScore(ItemStack s) {
@@ -912,8 +951,22 @@ public final class PvpBot {
         // Raise the shield while they're about to be able to hit again
         // (cooldown almost back) or while our own attack isn't ready.
         boolean theyCanSoon = oppSwingAge >= 6 && oppSwingAge < OPP_SWORD_COOLDOWN + 2;
+        // Arrows: block when one is actually flying at us.
+        boolean arrowIncoming = false;
+        if (p.level() instanceof net.minecraft.client.multiplayer.ClientLevel level) {
+            for (Entity e : level.entitiesForRendering()) {
+                if (e instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow) {
+                    Vec3 toUs = p.getEyePosition().subtract(arrow.position());
+                    double d2 = toUs.lengthSqr();
+                    if (d2 < 100 && d2 > 0.01 && arrow.getDeltaMovement().dot(toUs.normalize()) > 0.5) {
+                        arrowIncoming = true;
+                        break;
+                    }
+                }
+            }
+        }
         boolean wantBlock = near && lastCooldown < 0.9f
-                && (lastCooldown < 0.55f || targetBlocking || theyCanSoon
+                && (lastCooldown < 0.55f || targetBlocking || theyCanSoon || arrowIncoming
                 || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
         if (wantBlock && !p.isBlocking() && now - lastUseItemTick >= 4 && now - slotSwitchedTick >= 1) {
             lastUseItemTick = now;
@@ -1092,7 +1145,7 @@ public final class PvpBot {
             if (wasCrit) {
                 noKbUntil = now + 6; // no-KB crit: keep pushing into them
             } else if (cfg.wTap && airborneSince < 0) {
-                sprintOffUntil = now + 3; // W-tap: fresh sprint next hit
+                sprintOffUntil = now + 2 + RNG.nextInt(2); // W-tap: vary the cadence
             } else {
                 sprintCritChainUntil = now + 20; // sprint-crit chain
             }
@@ -1209,6 +1262,15 @@ public final class PvpBot {
 
     static boolean isGapple(ItemStack s) {
         return s.is(Items.GOLDEN_APPLE) || s.is(Items.ENCHANTED_GOLDEN_APPLE);
+    }
+
+    private static int findHotbarItem(LocalPlayer p, net.minecraft.world.item.Item item) {
+        for (int i = 0; i < 9; i++) {
+            if (p.getInventory().getItem(i).is(item)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static int findGappleSlot(LocalPlayer p) {
