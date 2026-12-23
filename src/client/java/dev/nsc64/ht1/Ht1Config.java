@@ -25,14 +25,14 @@ public final class Ht1Config {
     // targets
     public boolean targetPlayers = true;
     public boolean targetMobs = false;
-    public double targetRange = 6.0;
+    public double targetRange = 10.0;
     public double attackRange = 3.0;
 
     // aim / human
     public boolean humanize = true;
-    public double aimSpeed = 28.0;      // max degrees per tick
+    public double aimSpeed = 55.0;      // max degrees per tick
     public double aimAccuracy = 0.85;   // 0..1, 1 = dead center of hitbox
-    public double prediction = 0.5;     // 0..1 lead of the target's velocity
+    public double prediction = 0.6;     // 0..1 lead of the target's velocity
 
     // sword pvp techniques
     public boolean crit = true;
@@ -71,6 +71,12 @@ public final class Ht1Config {
         Properties props = new Properties();
         try (InputStream in = Files.newInputStream(p)) {
             props.load(in);
+            // one-time migration of tuning defaults from before v2
+            if (!props.containsKey("cfgVersion")) {
+                c.targetRange = 10.0;
+                c.aimSpeed = 55.0;
+                c.prediction = 0.6;
+            }
             c.enabled = bool(props, "enabled", c.enabled);
             c.hud = bool(props, "hud", c.hud);
             c.hudX = intVal(props, "hudX", c.hudX);
@@ -106,6 +112,7 @@ public final class Ht1Config {
 
     public void save() {
         Properties props = new Properties();
+        props.setProperty("cfgVersion", "2");
         props.setProperty("enabled", String.valueOf(enabled));
         props.setProperty("hud", String.valueOf(hud));
         props.setProperty("hudX", String.valueOf(hudX));

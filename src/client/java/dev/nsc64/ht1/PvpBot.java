@@ -60,7 +60,7 @@ public final class PvpBot {
     private static boolean wasBlocking;
     private static float threshold = 0.92f;
     private static int acquireTick;
-    private static Vec3 aimPoint;
+    private static Vec3 aimError;
     private static int aimRefreshTick;
     private static int attackDelayUntil;
 
@@ -86,6 +86,8 @@ public final class PvpBot {
     // fighting retreat
     private static int fleeBlocked;
     private static int fleeSinceTick;
+    private static double prevFleeDist;
+    private static int noChaseTicks;
 
     // healing
     private static boolean consuming;
@@ -197,7 +199,7 @@ public final class PvpBot {
         if (picked != null) {
             retainedTarget = picked;
             retainedPos = picked.position();
-            retainedUntil = now + 40;
+            retainedUntil = now + 60;
         }
         if (picked != target) {
             target = picked;
@@ -236,7 +238,7 @@ public final class PvpBot {
             boolean winning = target instanceof LivingEntity le && le.getHealth() <= 6
                     && p.getHealth() > le.getHealth() + 4;
             boolean shouldFlee = fleeing
-                    ? p.getHealth() < fleeExitHealth && lastDistance < 16 && now - fleeSinceTick < 160
+                    ? p.getHealth() < fleeExitHealth && lastDistance < 16 && now - fleeSinceTick < 90
                     : p.getHealth() <= fleeAt && !winning;
             if (shouldFlee) {
                 if (!fleeing) {
@@ -244,6 +246,8 @@ public final class PvpBot {
                     fleeExitHealth = Math.max(fleeAt + 6, 12);
                     fleeSinceTick = now;
                     fleeBlocked = 0;
+                    noChaseTicks = 0;
+                    prevFleeDist = lastDistance;
                 }
                 stateLine = "retreating";
                 aim(mc, p, target);
@@ -420,6 +424,19 @@ public final class PvpBot {
     private static void retreat(Minecraft mc, LocalPlayer p, int now) {
         Ht1Config cfg = Ht1Client.config;
         current.backward = true;
+        // Don't be passive: if the opponent isn't actually chasing, stop
+        // retreating and turn the bait into an attack.
+        if (lastDistance < prevFleeDist - 0.05) {
+            noChaseTicks = 0;
+        } else {
+            noChaseTicks++;
+        }
+        prevFleeDist = lastDistance;
+        if (noChaseTicks > 12) {
+            fleeing = false;
+            punishUntil = now + 20;
+            return;
+        }
         if (now % 14 < 2 && p.onGround()) {
             current.jump = true; // jump back
         }
@@ -448,22 +465,22 @@ public final class PvpBot {
         int now = p.tickCount;
         AABB bb = t.getBoundingBox();
         Vec3 base = new Vec3(bb.getCenter().x, bb.minY + bb.getYsize() * 0.72, bb.getCenter().z);
-        double lead = Math.min(3.0, lastDistance * 0.12) * cfg.prediction;
+        double lead = Math.min(4.0, lastDistance * 0.35) * cfg.prediction;
         Vec3 predicted = base.add(t.getDeltaMovement().scale(lead));
 
+        // The aim BASE tracks the target every tick (no lag); only the
+        // human error wanders, refreshed every few ticks.
         double jitter = (1.0 - cfg.aimAccuracy) * (t.getBbWidth() * 0.5);
-        if (cfg.humanize && (aimPoint == null || now >= aimRefreshTick)) {
-            aimRefreshTick = now + 3 + RNG.nextInt(4);
-            aimPoint = new Vec3(
-                    predicted.x + (RNG.nextDouble() - 0.5) * jitter,
-                    predicted.y + (RNG.nextDouble() - 0.5) * jitter * 0.8,
-                    predicted.z + (RNG.nextDouble() - 0.5) * jitter);
-        } else if (!cfg.humanize || aimPoint == null) {
-            aimPoint = predicted;
+        if (cfg.humanize && (aimError == null || now >= aimRefreshTick)) {
+            aimRefreshTick = now + 2 + RNG.nextInt(3);
+            aimError = new Vec3(
+                    (RNG.nextDouble() - 0.5) * jitter,
+                    (RNG.nextDouble() - 0.5) * jitter * 0.8,
+                    (RNG.nextDouble() - 0.5) * jitter);
         }
+        Vec3 to = cfg.humanize && aimError != null ? predicted.add(aimError) : predicted;
 
         Vec3 from = p.getEyePosition();
-        Vec3 to = aimPoint;
         double dx = to.x - from.x;
         double dy = to.y - from.y;
         double dz = to.z - from.z;
@@ -474,15 +491,16 @@ public final class PvpBot {
         float yaw;
         float pitch;
         if (cfg.humanize) {
-            // exponential approach with a randomized gain: fast flick,
-            // then a slower settle, like a hand on a mouse
-            float gainYaw = 0.45f + RNG.nextFloat() * 0.2f;
-            float gainPitch = 0.5f + RNG.nextFloat() * 0.2f;
+            // flick when far off, then a damped settle: like a hand on a mouse
+            float absYaw = Math.abs(Mth.wrapDegrees(wantYaw - p.getYRot()));
+            float absPitch = Math.abs(Mth.wrapDegrees(wantPitch - p.getXRot()));
+            float gainYaw = absYaw > 25 ? 0.85f : 0.6f + RNG.nextFloat() * 0.15f;
+            float gainPitch = absPitch > 20 ? 0.9f : 0.65f + RNG.nextFloat() * 0.15f;
             yaw = approachAngle(p.getYRot(), wantYaw, (float) cfg.aimSpeed, gainYaw);
             pitch = approachAngle(p.getXRot(), wantPitch, (float) cfg.aimSpeed, gainPitch);
             // micro tremor
-            yaw += (RNG.nextFloat() - 0.5f) * 0.35f;
-            pitch += (RNG.nextFloat() - 0.5f) * 0.25f;
+            yaw += (RNG.nextFloat() - 0.5f) * 0.2f;
+            pitch += (RNG.nextFloat() - 0.5f) * 0.15f;
         } else {
             yaw = wantYaw;
             pitch = wantPitch;
@@ -656,7 +674,7 @@ public final class PvpBot {
         boolean critAllowed = cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.7f
                 && lastDistance > 2.2 && lastDistance < 3.5 && !reacting && !targetHasIFrames
                 && !targetAirborne && now > critJumpCooldownUntil
-                && RNG.nextFloat() < (lastAttackWasCrit ? 0.25f : 0.55f);
+                && RNG.nextFloat() < (lastAttackWasCrit ? 0.5f : 0.8f);
         if (critAllowed) {
             critJumpTick = now;
             current.jump = true;
@@ -716,7 +734,7 @@ public final class PvpBot {
             }
             lastHitTick = now;
             lastAttackWasCrit = wasCrit;
-            critJumpCooldownUntil = now + 10;
+            critJumpCooldownUntil = now + 6;
             threshold = rollThreshold();
             if (cfg.humanize) {
                 attackDelayUntil = now + (RNG.nextInt(10) < 3 ? 1 + RNG.nextInt(2) : 0);
