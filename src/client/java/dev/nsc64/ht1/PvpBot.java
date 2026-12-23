@@ -76,6 +76,7 @@ public final class PvpBot {
     private static int disableCounterUntil;  // our shield disabled: 10t knockback immunity -> push
     private static int critJumpCooldownUntil;
     private static boolean lastAttackWasCrit;
+    private static int nextCollisionJump;
 
     // opponent cooldown model, inferred from their swing animation
     // (LivingEntity.swingTime) and from hits we take. A sword is ready
@@ -532,11 +533,12 @@ public final class PvpBot {
             current.forward = dist > 2.2;
             current.backward = false;
         }
-        if (p.horizontalCollision && p.onGround()) {
-            current.jump = true; // hop over blocks while chasing
-        }
-        if (t.getY() - p.getY() > 1.0 && p.horizontalCollision) {
+        // hop over obstacles, but at most every 8 ticks: holding jump into
+        // a wall every tick is the "keeps pressing space" tell.
+        if (now >= nextCollisionJump
+                && ((p.horizontalCollision && p.onGround()) || (t.getY() - p.getY() > 1.0 && p.horizontalCollision))) {
             current.jump = true;
+            nextCollisionJump = now + 8;
         }
     }
 

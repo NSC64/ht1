@@ -4,7 +4,8 @@ summon minecraft:zombie ~ ~ ~
 attribute @e[type=minecraft:zombie,sort=nearest,limit=1] minecraft:max_health base set 40
 attribute @e[type=minecraft:zombie,sort=nearest,limit=1] minecraft:movement_speed base set 0.32
 attribute @e[type=minecraft:zombie,sort=nearest,limit=1] minecraft:follow_range base set 48
-attribute @e[type=minecraft:zombie,sort=nearest,limit=1] minecraft:attack_damage base set 9
+# hits like a player with a netherite sword (default zombie damage + sword)
+attribute @e[type=minecraft:zombie,sort=nearest,limit=1] minecraft:attack_damage base set 3
 item replace entity @e[type=minecraft:zombie,sort=nearest,limit=1] weapon.mainhand with minecraft:netherite_sword
 item replace entity @e[type=minecraft:zombie,sort=nearest,limit=1] armor.head with minecraft:netherite_helmet
 item replace entity @e[type=minecraft:zombie,sort=nearest,limit=1] armor.chest with minecraft:netherite_chestplate
