@@ -20,6 +20,7 @@ public final class Ht1Config {
     public boolean hud = true;
     public int hudX = 4;
     public int hudY = 4;
+    public boolean hudRight = true;
 
     // targets
     public boolean targetPlayers = true;
@@ -48,6 +49,7 @@ public final class Ht1Config {
     public boolean heal = true;
     public double healAt = 14.0;
     public double fleeAt = 6.0;
+    public boolean fleeFromMobs = false;
     public boolean pregap = true;
 
     private static final String[] KEYS = {
@@ -73,6 +75,7 @@ public final class Ht1Config {
             c.hud = bool(props, "hud", c.hud);
             c.hudX = intVal(props, "hudX", c.hudX);
             c.hudY = intVal(props, "hudY", c.hudY);
+            c.hudRight = bool(props, "hudRight", c.hudRight);
             c.targetPlayers = bool(props, "targetPlayers", c.targetPlayers);
             c.targetMobs = bool(props, "targetMobs", c.targetMobs);
             c.targetRange = dbl(props, "targetRange", c.targetRange);
@@ -93,6 +96,7 @@ public final class Ht1Config {
             c.heal = bool(props, "heal", c.heal);
             c.healAt = dbl(props, "healAt", c.healAt);
             c.fleeAt = dbl(props, "fleeAt", c.fleeAt);
+            c.fleeFromMobs = bool(props, "fleeFromMobs", c.fleeFromMobs);
             c.pregap = bool(props, "pregap", c.pregap);
         } catch (IOException e) {
             Ht1Client.LOGGER.warn("[ht1] could not read config: {}", e.toString());
@@ -106,6 +110,7 @@ public final class Ht1Config {
         props.setProperty("hud", String.valueOf(hud));
         props.setProperty("hudX", String.valueOf(hudX));
         props.setProperty("hudY", String.valueOf(hudY));
+        props.setProperty("hudRight", String.valueOf(hudRight));
         props.setProperty("targetPlayers", String.valueOf(targetPlayers));
         props.setProperty("targetMobs", String.valueOf(targetMobs));
         props.setProperty("targetRange", String.valueOf(targetRange));
@@ -126,6 +131,7 @@ public final class Ht1Config {
         props.setProperty("heal", String.valueOf(heal));
         props.setProperty("healAt", String.valueOf(healAt));
         props.setProperty("fleeAt", String.valueOf(fleeAt));
+        props.setProperty("fleeFromMobs", String.valueOf(fleeFromMobs));
         props.setProperty("pregap", String.valueOf(pregap));
         try {
             Files.createDirectories(path().getParent());

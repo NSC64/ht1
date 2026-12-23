@@ -5,7 +5,10 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Enemy;
@@ -14,6 +17,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -22,10 +26,10 @@ import java.util.Random;
 /**
  * Sword-PvP brain. Runs once per client tick (END), decides movement inputs
  * (applied by KeyboardInputMixin), rotation, attacks, shield, heals and
- * totems. All techniques are vanilla mechanics:
- * crit jump-attacks, half-swing timing, combo (wait for landing),
- * W-tap sprint reset, S-tap, jump-reset + hit-select when hit, strafing,
- * axe shield-break with follow-up, pre-gap, totem offhand, outnumbered flee.
+ * totems. All techniques are vanilla mechanics: crit jump-attacks,
+ * half-swing timing, combo (wait for landing), W-tap sprint reset, S-tap,
+ * jump-reset when hit, strafing, axe shield-break then sword punish,
+ * pre-gap, totem offhand, smart potion use, hysteresis fleeing.
  */
 public final class PvpBot {
 
@@ -35,7 +39,10 @@ public final class PvpBot {
 
     private static final Random RNG = new Random();
 
+    // input handoff
     private static Inputs current;
+
+    // combat state
     private static Entity target;
     private static int combo;
     private static int critJumpTick = -1;
@@ -43,10 +50,10 @@ public final class PvpBot {
     private static int sTapUntil;
     private static int strafeDir = 1;
     private static int strafeSwitchTick;
+    private static int strafePauseUntil;
     private static int prevHurtTime;
     private static int airborneSince = -1;
-    private static int lastAttackTick = -10;
-    private static int shieldFollowUpUntil;
+    private static int punishUntil;
     private static int totemForTarget = -1;
     private static boolean targetWasBlocking;
     private static int ourShieldDisabledUntil;
@@ -55,17 +62,22 @@ public final class PvpBot {
     private static int acquireTick;
     private static Vec3 aimPoint;
     private static int aimRefreshTick;
+    private static int attackDelayUntil;
 
-    // healing state
+    // fleeing (hysteresis: enter low, exit high, so it can't flap)
+    private static boolean fleeing;
+    private static float fleeExitHealth;
+    private static int fleeStartTick;
+
+    // healing
     private static boolean consuming;
-    private static int consumeSlot = -1;
     private static int slotBeforeConsume = -1;
 
-    // hud-visible snapshot
+    // hud snapshot
     private static String stateLine = "idle";
-    private static double lastDistance = 0;
-    private static float lastCooldown = 0;
-    private static boolean lastBlocking = false;
+    private static double lastDistance;
+    private static float lastCooldown;
+    private static boolean lastBlocking;
 
     private PvpBot() {
     }
@@ -99,6 +111,14 @@ public final class PvpBot {
         return lastBlocking;
     }
 
+    public static boolean isConsuming() {
+        return consuming;
+    }
+
+    public static boolean isFleeing() {
+        return fleeing;
+    }
+
     // ------------------------------------------------------------------
 
     public static void tick(Minecraft mc) {
@@ -122,7 +142,6 @@ public final class PvpBot {
         }
         current = new Inputs();
         int now = p.tickCount;
-
         lastCooldown = p.getAttackStrengthScale(0.5f);
         lastBlocking = p.isBlocking();
 
@@ -142,9 +161,12 @@ public final class PvpBot {
         }
         wasBlocking = p.isBlocking();
         if (now >= strafeSwitchTick) {
-            strafeSwitchTick = now + 10 + RNG.nextInt(12);
-            if (RNG.nextInt(100) < 35) {
+            strafeSwitchTick = now + 9 + RNG.nextInt(14);
+            int roll = RNG.nextInt(100);
+            if (roll < 30) {
                 strafeDir = -strafeDir;
+            } else if (roll < 45) {
+                strafePauseUntil = now + 3 + RNG.nextInt(5); // keep them guessing
             }
         }
 
@@ -152,37 +174,59 @@ public final class PvpBot {
         Entity picked = selectTarget(mc, p);
         if (picked != target) {
             target = picked;
+            combo = 0;
             critJumpTick = -1;
             totemForTarget = -1;
             airborneSince = -1;
             acquireTick = now + (cfg.humanize ? 3 + RNG.nextInt(5) : 0);
             threshold = rollThreshold();
+            if (target == null) {
+                fleeing = false;
+            }
         }
         if (target != null && !target.isAlive()) {
             target = null;
+            fleeing = false;
         }
 
         if (target == null) {
             releaseWeaponBlock(p);
-            if (cfg.heal) {
-                healTick(mc, p);
+            if (cfg.heal && nearestThreat(p, 12) == null) {
+                healTick(mc, p, false);
+            } else if (consuming) {
+                stopHealing(p);
             }
-            if (consuming) {
-                stateLine = "healing";
-            } else {
-                stateLine = "scanning";
-                current = null; // no target: hand movement back to the player
-            }
+            stateLine = consuming ? "healing" : "scanning";
+            current = null; // no target: hand movement back to the player
             return;
         }
 
         lastDistance = Math.sqrt(p.distanceToSqr(target));
 
-        // ---- low health: run away (and heal if possible) ----
-        if (p.getHealth() <= cfg.fleeAt) {
-            stateLine = "fleeing";
-            flee(mc, p);
-            return;
+        // ---- flee with hysteresis ----
+        float fleeAt = effectiveFleeHealth(p);
+        if (fleeAt > 0) {
+            boolean shouldFlee = fleeing
+                    ? p.getHealth() < fleeExitHealth && lastDistance < 16
+                    : p.getHealth() <= fleeAt;
+            if (shouldFlee) {
+                if (!fleeing) {
+                    fleeing = true;
+                    fleeExitHealth = Math.max(fleeAt + 6, 12);
+                    fleeStartTick = now;
+                    stateLine = "fleeing";
+                }
+                if (p.horizontalCollision && now - fleeStartTick > 25) {
+                    fleeing = false; // cornered: fight back
+                } else {
+                    flee(mc, p);
+                    return;
+                }
+            } else {
+                fleeing = false;
+            }
+        } else {
+            fleeing = false;
         }
 
         aim(mc, p, target);
@@ -193,17 +237,26 @@ public final class PvpBot {
         attack(mc, p, target, now);
     }
 
+    private static float effectiveFleeHealth(LocalPlayer p) {
+        Ht1Config cfg = Ht1Client.config;
+        if (target instanceof Player) {
+            return (float) cfg.fleeAt;
+        }
+        // mobs: only run when nearly dead (unless fleeFromMobs)
+        return cfg.fleeFromMobs ? (float) cfg.fleeAt : Math.min(4f, (float) cfg.fleeAt / 2);
+    }
+
     private static void resetOnHandoff(LocalPlayer p) {
         if (p != null && consuming && slotBeforeConsume >= 0) {
             p.stopUsingItem();
             selectSlot(p, slotBeforeConsume);
         }
         consuming = false;
-        consumeSlot = -1;
         slotBeforeConsume = -1;
         target = null;
         combo = 0;
         critJumpTick = -1;
+        fleeing = false;
     }
 
     // ---------------- targeting ----------------
@@ -244,12 +297,34 @@ public final class PvpBot {
         return best;
     }
 
+    private static Entity nearestThreat(LocalPlayer p, double range) {
+        Entity best = null;
+        double bestSq = range * range;
+        for (Entity e : ((net.minecraft.client.multiplayer.ClientLevel) p.level()).entitiesForRendering()) {
+            if (e == null || !e.isAlive() || e == p || !(e instanceof LivingEntity)) {
+                continue;
+            }
+            boolean threat = e instanceof Player other && !other.isSpectator() && !other.isCreative() && !other.isAlliedTo(p)
+                    || e instanceof Enemy;
+            if (!threat) {
+                continue;
+            }
+            double d = p.distanceToSqr(e);
+            if (d <= bestSq) {
+                bestSq = d;
+                best = e;
+            }
+        }
+        return best;
+    }
+
     // ---------------- movement ----------------
 
     private static void move(LocalPlayer p, Entity t, int now) {
         Ht1Config cfg = Ht1Client.config;
         double dist = lastDistance;
         boolean sprintOk = now > sprintOffUntil && critJumpTick < 0;
+        boolean punish = now < punishUntil;
 
         if (dist > 3.4) {
             current.forward = true;
@@ -257,17 +332,16 @@ public final class PvpBot {
         } else if (dist < 1.7) {
             current.backward = true;
         } else {
-            // hold the ideal spacing and circle-strafe around them
-            if (dist > 2.8) {
+            if (dist > 2.8 || punish) {
                 current.forward = true;
             } else if (dist < 2.3) {
                 current.backward = true;
             }
-            if (cfg.strafe) {
+            if (cfg.strafe && now >= strafePauseUntil) {
                 current.left = strafeDir > 0;
                 current.right = strafeDir < 0;
             }
-            current.sprint = false; // sprint-knockback needs fresh sprint, and strafing is precise
+            current.sprint = punish && sprintOk;
         }
         if (p.horizontalCollision && p.onGround()) {
             current.jump = true; // hop over blocks while chasing
@@ -291,8 +365,8 @@ public final class PvpBot {
         if (p.horizontalCollision && p.onGround()) {
             current.jump = true;
         }
-        if (cfg.heal && lastDistance > 10) {
-            healTick(mc, p);
+        if (cfg.heal && lastDistance > 8 && nearestThreat(p, 6) == target) {
+            healTick(mc, p, true);
         }
     }
 
@@ -301,7 +375,8 @@ public final class PvpBot {
     private static void aim(Minecraft mc, LocalPlayer p, Entity t) {
         Ht1Config cfg = Ht1Client.config;
         int now = p.tickCount;
-        Vec3 base = t.getBoundingBox().getCenter();
+        AABB bb = t.getBoundingBox();
+        Vec3 base = new Vec3(bb.getCenter().x, bb.minY + bb.getYsize() * 0.72, bb.getCenter().z);
         double lead = Math.min(3.0, lastDistance * 0.12) * cfg.prediction;
         Vec3 predicted = base.add(t.getDeltaMovement().scale(lead));
 
@@ -312,9 +387,7 @@ public final class PvpBot {
                     predicted.x + (RNG.nextDouble() - 0.5) * jitter,
                     predicted.y + (RNG.nextDouble() - 0.5) * jitter * 0.8,
                     predicted.z + (RNG.nextDouble() - 0.5) * jitter);
-        } else if (!cfg.humanize) {
-            aimPoint = predicted;
-        } else if (aimPoint == null) {
+        } else if (!cfg.humanize || aimPoint == null) {
             aimPoint = predicted;
         }
 
@@ -327,23 +400,37 @@ public final class PvpBot {
         float wantYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         float wantPitch = (float) Math.toDegrees(Math.atan2(-dy, horiz));
 
-        float speed = cfg.humanize ? (float) cfg.aimSpeed : 180f;
-        float yaw = approachAngle(p.getYRot(), wantYaw, speed);
-        float pitch = approachAngle(p.getXRot(), wantPitch, speed);
+        float yaw;
+        float pitch;
+        if (cfg.humanize) {
+            // exponential approach with a randomized gain: fast flick,
+            // then a slower settle, like a hand on a mouse
+            float gainYaw = 0.45f + RNG.nextFloat() * 0.2f;
+            float gainPitch = 0.5f + RNG.nextFloat() * 0.2f;
+            yaw = approachAngle(p.getYRot(), wantYaw, (float) cfg.aimSpeed, gainYaw);
+            pitch = approachAngle(p.getXRot(), wantPitch, (float) cfg.aimSpeed, gainPitch);
+            // micro tremor
+            yaw += (RNG.nextFloat() - 0.5f) * 0.35f;
+            pitch += (RNG.nextFloat() - 0.5f) * 0.25f;
+        } else {
+            yaw = wantYaw;
+            pitch = wantPitch;
+        }
         p.setYRot(yaw);
-        p.setXRot(pitch);
-        p.yRotO = yaw;
-        p.xRotO = pitch;
+        p.setXRot(Mth.clamp(pitch, -90, 90));
+        p.yRotO = p.getYRot();
+        p.xRotO = p.getXRot();
     }
 
-    private static float approachAngle(float current, float want, float maxStep) {
-        float diff = net.minecraft.util.Mth.wrapDegrees(want - current);
-        if (diff > maxStep) {
-            diff = maxStep;
-        } else if (diff < -maxStep) {
-            diff = -maxStep;
+    private static float approachAngle(float current, float want, float maxStep, float gain) {
+        float diff = Mth.wrapDegrees(want - current);
+        float step = diff * gain;
+        if (step > maxStep) {
+            step = maxStep;
+        } else if (step < -maxStep) {
+            step = -maxStep;
         }
-        return current + diff;
+        return current + step;
     }
 
     // ---------------- weapons / tools ----------------
@@ -369,10 +456,11 @@ public final class PvpBot {
         }
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
         if (targetWasBlocking && !targetBlocking) {
-            shieldFollowUpUntil = now + 40;
+            // their shield just broke: rush and punish with the sword
+            punishUntil = now + 30;
         }
         targetWasBlocking = targetBlocking;
-        boolean wantAxe = cfg.breakShields && (targetBlocking || now < shieldFollowUpUntil);
+        boolean wantAxe = cfg.breakShields && targetBlocking;
         int slot = bestHotbarSlot(p, wantAxe);
         if (slot >= 0 && slot != p.getInventory().getSelectedSlot()) {
             selectSlot(p, slot);
@@ -380,17 +468,11 @@ public final class PvpBot {
     }
 
     private static double swordScore(ItemStack s) {
-        if (s.isEmpty() || !s.is(ItemTags.SWORDS)) {
-            return -1;
-        }
-        return 10 + materialScore(s);
+        return !s.isEmpty() && s.is(ItemTags.SWORDS) ? 10 + materialScore(s) : -1;
     }
 
     private static double axeScore(ItemStack s) {
-        if (s.isEmpty() || !s.is(ItemTags.AXES)) {
-            return -1;
-        }
-        return 10 + materialScore(s);
+        return !s.isEmpty() && s.is(ItemTags.AXES) ? 10 + materialScore(s) : -1;
     }
 
     private static int materialScore(ItemStack s) {
@@ -478,6 +560,8 @@ public final class PvpBot {
         boolean facing = isFacing(p, t);
         boolean inReach = eyeDistance(p, t) <= cfg.attackRange;
         boolean reacting = now < acquireTick;
+        boolean punish = now < punishUntil;
+        boolean targetVulnerable = !(t instanceof LivingEntity le) || le.hurtTime <= 3 || le.hurtTime > 9;
 
         if (t instanceof LivingEntity le && !le.onGround()) {
             if (airborneSince < 0) {
@@ -500,17 +584,21 @@ public final class PvpBot {
             critJumpTick = -1;
         }
 
-        // combo discipline: let a launched opponent land first
-        boolean comboHold = cfg.combo && airborneSince >= 0 && now - airborneSince < 15 && !critReady;
+        boolean comboHold = cfg.combo && airborneSince >= 0 && now - airborneSince < 15
+                && !critReady && !punish;
 
         boolean critArmed = critJumpTick >= 0;
         boolean critSatisfied = !critArmed || critReady || now - critJumpTick > 12;
+        float want = punish ? Math.min(threshold, 0.86f) : threshold;
 
-        if (!reacting && cd >= threshold && facing && inReach && !comboHold && critSatisfied) {
+        if (!reacting && cd >= want && facing && inReach && !comboHold && critSatisfied && targetVulnerable) {
+            if (now < attackDelayUntil) {
+                stateLine = "delaying";
+                return;
+            }
             mc.gameMode.attack(p, t);
             p.swing(InteractionHand.MAIN_HAND);
             combo++;
-            lastAttackTick = now;
             boolean wasCrit = critReady;
             critJumpTick = -1;
             if (!wasCrit && cfg.wTap) {
@@ -518,9 +606,14 @@ public final class PvpBot {
                 sTapUntil = now + 2;
             }
             threshold = rollThreshold();
+            if (cfg.humanize) {
+                attackDelayUntil = now + (RNG.nextInt(10) < 3 ? 1 + RNG.nextInt(2) : 0);
+            }
             aimRefreshTick = 0;
             stateLine = wasCrit ? "crit hit!" : "hit";
-        } else if (cd < threshold) {
+        } else if (!targetVulnerable) {
+            stateLine = "waiting (iframes)";
+        } else if (cd < want) {
             stateLine = "cooldown";
         } else if (comboHold) {
             stateLine = "waiting to combo";
@@ -556,6 +649,26 @@ public final class PvpBot {
 
     // ---------------- healing ----------------
 
+    private static boolean usefulPotion(ItemStack s) {
+        if (s.isEmpty() || !s.is(Items.POTION)) {
+            return false;
+        }
+        PotionContents contents = s.get(DataComponents.POTION_CONTENTS);
+        if (contents == null) {
+            return false;
+        }
+        for (MobEffectInstance effect : contents.getAllEffects()) {
+            var id = effect.getEffect().value();
+            if (id == MobEffects.INSTANT_HEALTH.value()
+                    || id == MobEffects.REGENERATION.value()
+                    || id == MobEffects.ABSORPTION.value()
+                    || id == MobEffects.RESISTANCE.value()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static int findFoodSlot(LocalPlayer p, boolean preferGapple) {
         int best = -1;
         double bestScore = -1;
@@ -582,15 +695,21 @@ public final class PvpBot {
 
     private static int findPotionSlot(LocalPlayer p) {
         for (int i = 0; i < 9; i++) {
-            if (p.getInventory().getItem(i).is(Items.POTION)) {
+            if (usefulPotion(p.getInventory().getItem(i))) {
                 return i;
             }
         }
         return -1;
     }
 
-    private static void healTick(Minecraft mc, LocalPlayer p) {
-        if (p.getHealth() >= Ht1Client.config.healAt || p.getFoodData().getFoodLevel() < 6) {
+    /**
+     * Eats / drinks to recover. {@code urgent} (fleeing) keeps going while
+     * hurt; the normal case stops at healAt.
+     */
+    private static void healTick(Minecraft mc, LocalPlayer p, boolean urgent) {
+        Ht1Config cfg = Ht1Client.config;
+        double goal = urgent ? p.getMaxHealth() : cfg.healAt;
+        if (p.getHealth() >= goal || p.getFoodData().getFoodLevel() < 6) {
             stopHealing(p);
             return;
         }
@@ -606,7 +725,6 @@ public final class PvpBot {
             consuming = true;
             slotBeforeConsume = p.getInventory().getSelectedSlot();
         }
-        consumeSlot = slot;
         selectSlot(p, slot);
         if (!p.isUsingItem()) {
             mc.gameMode.useItem(p, InteractionHand.MAIN_HAND);
@@ -622,7 +740,6 @@ public final class PvpBot {
                 }
             }
             consuming = false;
-            consumeSlot = -1;
             slotBeforeConsume = -1;
         }
     }
