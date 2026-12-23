@@ -148,6 +148,33 @@ public final class PvpBot {
         return canHitNow;
     }
 
+    /** What the bot is doing with WASD right now, for the HUD. */
+    public static String getMoveIndicator() {
+        if (current == null) {
+            return "-";
+        }
+        StringBuilder sb = new StringBuilder();
+        if (current.forward) {
+            sb.append("W");
+        }
+        if (current.backward) {
+            sb.append("S");
+        }
+        if (current.left) {
+            sb.append("A");
+        }
+        if (current.right) {
+            sb.append("D");
+        }
+        if (current.jump) {
+            sb.append("J");
+        }
+        if (current.sprint) {
+            sb.append("^");
+        }
+        return sb.length() == 0 ? "-" : sb.toString();
+    }
+
     /** Estimated opponent cooldown in ticks (0 = they can hit now). */
     public static int opponentReadyIn() {
         return Math.max(0, OPP_SWORD_COOLDOWN - oppSwingAge);
@@ -441,9 +468,23 @@ public final class PvpBot {
         } else if (dist < 1.4) {
             current.backward = true; // only really too close
         } else {
-            double maxApproach = defensive ? 3.2 : 2.9;
-            if (dist > maxApproach || punish) {
+            // In-and-out spacing, driven by their cooldown:
+            //  - they just swung / are passive -> press in
+            //  - they can hit again -> stay just outside their reach
+            //  - their cooldown is charging -> stay in our reach
+            boolean oppCanHit = oppSwingAge >= OPP_SWORD_COOLDOWN - 2 && oppSwingAge < 40;
+            boolean oppJustSwung = oppSwingAge <= 5;
+            boolean oppPassive = oppSwingAge > 25;
+            if (dist > 3.3) {
                 current.forward = true;
+            } else if (oppJustSwung || oppPassive || punish || pushing) {
+                current.forward = true;
+            } else if (oppCanHit) {
+                if (dist < 3.05) {
+                    current.backward = true; // bait the whiff
+                }
+            } else if (dist > 2.4) {
+                current.forward = true; // their cooldown is down: press
             }
             if (cfg.strafe && now >= strafePauseUntil) {
                 current.left = strafeDir > 0;

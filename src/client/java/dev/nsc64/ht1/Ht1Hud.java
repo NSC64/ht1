@@ -79,6 +79,7 @@ public final class Ht1Hud {
             if (PvpBot.canHitNow()) {
                 st.append("   HIT!");
             }
+            st.append("   [").append(PvpBot.getMoveIndicator()).append("]");
             statusLine = st.toString().trim();
         } else {
             title = "ON";
