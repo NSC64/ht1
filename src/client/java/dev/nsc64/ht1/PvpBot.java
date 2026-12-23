@@ -490,7 +490,7 @@ public final class PvpBot {
             current.forward = true;
         } else if (pushing) {
             current.forward = true; // no-KB crit / disable counter: stay glued
-        } else if (dist < 1.4) {
+        } else if (dist < 1.2) {
             current.backward = true; // only really too close
         } else {
             // In-and-out spacing, driven by their cooldown:
@@ -505,9 +505,9 @@ public final class PvpBot {
             } else if (oppJustSwung || oppPassive || punish || pushing) {
                 current.forward = true;
             } else if (oppCanHit) {
-                // Hold the edge and strafe - don't moonwalk. Step out only
-                // if we're actually inside their reach.
-                if (dist < 2.2) {
+                // Hold the edge and strafe - don't moonwalk. Only peel out
+                // when literally jammed inside their hitbox.
+                if (dist < 1.2) {
                     current.backward = true;
                 }
             } else if (dist > 2.4) {
