@@ -77,6 +77,15 @@ public final class PvpBot {
     private static int critJumpCooldownUntil;
     private static boolean lastAttackWasCrit;
 
+    // opponent cooldown model, inferred from their swing animation
+    // (LivingEntity.swingTime) and from hits we take. A sword is ready
+    // again ~12-13 ticks after a swing.
+    private static final int OPP_SWORD_COOLDOWN = 12;
+    private static int oppSwingAge = 99;
+    private static int prevOppSwingTime;
+    private static Entity oppTrackedEntity;
+    private static boolean canHitNow;
+
     // target retention: after knockback the target is out of range but we
     // still know where they are and must chase back instead of idling.
     private static Entity retainedTarget;
@@ -135,6 +144,15 @@ public final class PvpBot {
         return consuming;
     }
 
+    public static boolean canHitNow() {
+        return canHitNow;
+    }
+
+    /** Estimated opponent cooldown in ticks (0 = they can hit now). */
+    public static int opponentReadyIn() {
+        return Math.max(0, OPP_SWORD_COOLDOWN - oppSwingAge);
+    }
+
     public static boolean isFleeing() {
         return fleeing;
     }
@@ -177,6 +195,7 @@ public final class PvpBot {
             strafeDir = -strafeDir;
             strafeSwitchTick = now + 6 + RNG.nextInt(8);
             pcritUntil = now + 12; // their knockback lifts us -> crit on the way down
+            oppSwingAge = 0;       // they just used their attack
             if (cfg.jumpReset && p.onGround()) {
                 current.jump = true;
             }
@@ -235,6 +254,21 @@ public final class PvpBot {
         }
 
         lastDistance = Math.sqrt(p.distanceToSqr(target));
+
+        // ---- opponent cooldown tracking (from their swing animation) ----
+        if (target instanceof LivingEntity opp) {
+            if (opp != oppTrackedEntity) {
+                oppTrackedEntity = opp;
+                oppSwingAge = 99;
+                prevOppSwingTime = opp.swingTime;
+            }
+            if (opp.swingTime < prevOppSwingTime) {
+                oppSwingAge = 0; // new swing started
+            } else {
+                oppSwingAge++;
+            }
+            prevOppSwingTime = opp.swingTime;
+        }
 
         // ---- low health: short retreat, or a defensive fight ----
         // Retreat is the exception, not the rule: only near death, only
@@ -404,14 +438,12 @@ public final class PvpBot {
             current.forward = true;
         } else if (pushing) {
             current.forward = true; // no-KB crit / disable counter: stay glued
-        } else if (dist < 1.7) {
-            current.backward = true;
+        } else if (dist < 1.4) {
+            current.backward = true; // only really too close
         } else {
-            double maxApproach = defensive ? 3.0 : 2.8;
+            double maxApproach = defensive ? 3.2 : 2.9;
             if (dist > maxApproach || punish) {
                 current.forward = true;
-            } else if (dist < 2.3) {
-                current.backward = true;
             }
             if (cfg.strafe && now >= strafePauseUntil) {
                 current.left = strafeDir > 0;
@@ -640,7 +672,10 @@ public final class PvpBot {
         // attacks don't lower it, so we can hit through the guard.
         // Defensive fights keep the shield up much more.
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
-        boolean wantBlock = near && (lastCooldown < 0.55f || targetBlocking
+        // Raise the shield while they're about to be able to hit again
+        // (cooldown almost back) or while our own attack isn't ready.
+        boolean theyCanSoon = oppSwingAge >= 6 && oppSwingAge < OPP_SWORD_COOLDOWN + 2;
+        boolean wantBlock = near && (lastCooldown < 0.55f || targetBlocking || theyCanSoon
                 || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
         if (wantBlock && !p.isBlocking()) {
             mc.gameMode.useItem(p, InteractionHand.OFF_HAND);
@@ -708,14 +743,13 @@ public final class PvpBot {
             critJumpTick = -1;
         }
 
-        // Combo discipline / crit deflection: only after OUR hit launched
-        // them, never when they jumped at us on their own (that just handed
-        // them free hits).
-        boolean comboHold = cfg.combo && targetAirborne && now - airborneSince < 15
-                && now - lastHitTick < 15
-                && !critReady && !punish && !pcrit;
-
+        // Crosshair rule: if the attack indicator is charged and they're in
+        // reach, hit. No combo-holding, no waiting: passivity loses fights.
         boolean critArmed = critJumpTick >= 0;
+        if (critArmed && cd >= 0.97f && !falling) {
+            critArmed = false; // charged fully mid-jump: take the plain hit
+            critJumpTick = -1;
+        }
         boolean critSatisfied = !critArmed || critReady || now - critJumpTick > 12;
 
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
@@ -736,8 +770,12 @@ public final class PvpBot {
         if (targetAirborne && falling) {
             want = Math.min(want, 0.8f); // early crit on an airborne opponent
         }
+        if (oppSwingAge <= 5) {
+            want = Math.min(want, 0.85f); // they just swung: they can't hit back
+        }
 
-        if (!reacting && cd >= want && facing && inReach && !comboHold && !blockHold
+        canHitNow = cd >= 0.9f && facing && inReach && targetVulnerable && p.hasLineOfSight(t);
+        if (!reacting && cd >= want && facing && inReach && !blockHold
                 && critSatisfied && targetVulnerable && p.hasLineOfSight(t)) {
             if (now < attackDelayUntil) {
                 stateLine = "delaying";
@@ -775,8 +813,6 @@ public final class PvpBot {
             stateLine = "going behind shield";
         } else if (cd < want) {
             stateLine = "cooldown";
-        } else if (comboHold) {
-            stateLine = "waiting to combo";
         } else if (!inReach) {
             stateLine = "chasing";
         } else {

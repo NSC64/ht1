@@ -74,6 +74,11 @@ public final class Ht1Hud {
                 st.append("eating  ");
             }
             st.append(PvpBot.getStateLine());
+            int opp = PvpBot.opponentReadyIn();
+            st.append("   opp ").append(opp == 0 ? "READY" : opp + "t");
+            if (PvpBot.canHitNow()) {
+                st.append("   HIT!");
+            }
             statusLine = st.toString().trim();
         } else {
             title = "ON";
