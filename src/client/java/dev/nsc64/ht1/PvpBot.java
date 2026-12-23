@@ -92,7 +92,6 @@ public final class PvpBot {
     private static int retreatCooldownUntil;
     private static double distAtOurHit;
     private static boolean predictedShieldNow;
-    private static int dodgeUntil;
     private static int wantOverrideTrade;
     private static int nextPredictiveJump;
     private static boolean oppAimingAtUs;
@@ -107,6 +106,7 @@ public final class PvpBot {
     private static int consumeAttemptTick = -10;
     private static int slotSwitchedTick = -10;
     private static float yawAtTickStart;
+    private static float pitchAtTickStart;
 
     // opponent cooldown model, inferred from their swing animation
     // (LivingEntity.swingTime) and from hits we take. A sword is ready
@@ -393,6 +393,7 @@ public final class PvpBot {
         int now = p.tickCount;
         currentTick = now;
         yawAtTickStart = p.getYRot();
+        pitchAtTickStart = p.getXRot();
         lastCooldown = p.getAttackStrengthScale(0.5f);
         lastBlocking = p.isBlocking();
 
@@ -816,7 +817,8 @@ public final class PvpBot {
         // Sprint only while actually moving - the server never sees a
         // sprinting-but-standing player from a vanilla client.
         boolean wantSprint = critJumpTick >= 0 ? now < sprintCritChainUntil : now > sprintOffUntil;
-        current.sprint = wantSprint && (current.forward || current.left || current.right);
+        current.sprint = wantSprint && !current.shift
+                && (current.forward || current.left || current.right);
     }
 
     /**
@@ -1068,7 +1070,7 @@ public final class PvpBot {
     private static void attack(Minecraft mc, LocalPlayer p, Entity t, int now) {
         Ht1Config cfg = Ht1Client.config;
         float cd = p.getAttackStrengthScale(0.5f);
-        boolean facing = isFacing(p, t);
+        boolean facing = isFacingAt(p, t, yawAtTickStart, pitchAtTickStart);
         // Never attack past vanilla's 3-block reach (that's what gets you
         // accused of a reach hack); jitter it a little so it isn't robotic.
         double reach = Math.min(cfg.attackRange, 2.9) - (cfg.humanize ? RNG.nextDouble() * 0.1 : 0);
@@ -1103,9 +1105,6 @@ public final class PvpBot {
                 && lastDistance < 3.0) {
             if (p.onGround() && cd >= 0.8f) {
                 wantOverrideTrade = now + 3; // hit them before the crit resolves
-            } else if (p.onGround() && cd < 0.6f && tier().allows(4) && t instanceof Player) {
-                // only players can crit - no point crouching at a zombie hop
-                dodgeUntil = now + 3; // can't trade: dodge for 3 ticks only
             }
         }
 
@@ -1119,9 +1118,6 @@ public final class PvpBot {
             }
             // No crouching here: they haven't committed to a crit yet, and
             // shifting early just hands them a free hit.
-        }
-        if (now < dodgeUntil) {
-            current.shift = true; // crouch-dodge only during their falling crit
         }
 
         // Uppercut: sprint-jump at them from just out of reach; the burst of
@@ -1230,17 +1226,15 @@ public final class PvpBot {
             want = Math.min(want, 0.55f); // spam-click to break their sprint
         }
 
-        // The server attacks with the rotation it has already received. If we
-        // changed the look this very tick, the attack would arrive with the
-        // previous one (a classic killaura/aim flag), so wait for a settled
-        // rotation.
-        boolean aimSettled = Math.abs(Mth.wrapDegrees(p.getYRot() - yawAtTickStart)) <= 5f;
         if (now < wantOverrideTrade) {
             want = Math.min(want, 0.8f); // trade into their falling crit
         }
-        boolean canHit = cd >= want && facing && inReach && los && !blockHold && aimSettled
+        // facing is evaluated against the rotation the server already has
+        // (start of this tick), so an attack can never look like killaura
+        // even though we aim every tick.
+        boolean canHit = cd >= want && facing && inReach && los && !blockHold
                 && (vulnerable || cd >= 0.99f);
-        canHitNow = cd >= 0.9f && facing && inReach && vulnerable && los && aimSettled;
+        canHitNow = cd >= 0.9f && facing && inReach && vulnerable && los;
 
         if (canHit && now < attackDelayUntil) {
             stateLine = "reacting"; // human reaction time, only ever a few ticks
@@ -1344,7 +1338,7 @@ public final class PvpBot {
      * walk through them the center is behind us, and a center-based check
      * would veto every swing forever.
      */
-    private static boolean isFacing(LocalPlayer p, Entity t) {
+    private static boolean isFacingAt(LocalPlayer p, Entity t, float yaw, float pitch) {
         Vec3 eye = p.getEyePosition();
         AABB bb = t.getBoundingBox();
         Vec3 nearest = new Vec3(
@@ -1355,7 +1349,7 @@ public final class PvpBot {
         if (to.lengthSqr() < 0.25) {
             return true; // touching or inside: can always hit
         }
-        return p.getLookAngle().dot(to.normalize()) > 0.75;
+        return Vec3.directionFromRotation(pitch, yaw).dot(to.normalize()) > 0.75;
     }
 
     private static double eyeDistance(LocalPlayer p, Entity t) {
