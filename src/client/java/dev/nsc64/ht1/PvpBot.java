@@ -73,6 +73,8 @@ public final class PvpBot {
     private static int sprintCritChainUntil; // holding sprint after a sprint hit enables crits
     private static int lastHitTick = -10;
     private static int lastHitTakenTick = -100;
+    private static int sHoldUntil;        // purposeful, bounded S-hold escape
+    private static int sHoldCooldownUntil;
     private static int disableCounterUntil;  // our shield disabled: 10t knockback immunity -> push
     private static int critJumpCooldownUntil;
     private static boolean lastAttackWasCrit;
@@ -308,6 +310,12 @@ public final class PvpBot {
             strafeSwitchTick = now + 6 + RNG.nextInt(8);
             pcritUntil = now + 12; // their knockback lifts us -> crit on the way down
             oppSwingAge = 0;       // they just used their attack
+            if (now - lastHitTakenTick < 20 && now >= sHoldCooldownUntil) {
+                // comboed twice in a row: briefly S-hold to eat the knockback
+                // and break the combo (6 ticks max, then 2s cooldown)
+                sHoldUntil = now + 6;
+                sHoldCooldownUntil = now + 40;
+            }
             lastHitTakenTick = now;
             if (target instanceof Player) {
                 modelFor(target).hitSamples++;
@@ -481,6 +489,9 @@ public final class PvpBot {
         manageShield(mc, p, target, now);
         move(p, target, now);
         attack(mc, p, target, now);
+        if (now < sHoldUntil) {
+            stateLine = "escaping combo";
+        }
     }
 
     private static float effectiveFleeHealth(LocalPlayer p) {
@@ -587,6 +598,9 @@ public final class PvpBot {
         if (critJumpTick >= 0) {
             // crit-spacing: jump TOWARD them, not away
             current.forward = true;
+        } else if (now < sHoldUntil) {
+            // S-hold combo escape: the one deliberate, bounded use of S
+            current.backward = true;
         } else if (dist > 2.6) {
             current.forward = true;
         } else if (dist < 1.2) {
