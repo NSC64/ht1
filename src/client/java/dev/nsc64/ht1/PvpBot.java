@@ -2,8 +2,10 @@ package dev.nsc64.ht1;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -1085,9 +1087,15 @@ public final class PvpBot {
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
         boolean theyAimAtUs = opponentLookingAtUs(t, p);
         oppAimingAtUs = theyAimAtUs;
+        // Walkthrough timing: from inside/behind the hitbox a hit lands
+        // regardless of the shield, so never hold the swing there.
+        boolean insideHitbox = eyeDistance(p, t) < 1.0;
         // Read: they shield right after hitting us -> orbit before they raise it.
         boolean blockHold = (targetBlocking || predictedShieldNow) && cfg.breakShields
-                && !isBehind(t, p) && now >= punishUntil;
+                && !isBehind(t, p) && !insideHitbox && now >= punishUntil;
+        // Corner pinning: a wall behind them stops their knockback escaping,
+        // so press the combo instead of waiting.
+        boolean pinned = isCornered(t, p);
 
         float want = threshold;
         if (now < punishUntil || oppSwingAge <= 5 || p.hurtTime > 0) {
@@ -1095,6 +1103,9 @@ public final class PvpBot {
         }
         if (!theyAimAtUs) {
             want = Math.min(want, 0.85f); // they're looking elsewhere: free window
+        }
+        if (pinned) {
+            want = Math.min(want, 0.85f); // wall behind them: keep the combo
         }
         if (airborneSince >= 0 && falling) {
             want = Math.min(want, 0.8f);
@@ -1203,6 +1214,26 @@ public final class PvpBot {
         } else {
             stateLine = "waiting";
         }
+    }
+
+    /** True when there's a wall right behind the target (their knockback stacks). */
+    private static boolean isCornered(Entity t, LocalPlayer p) {
+        Vec3 away = t.position().subtract(p.position());
+        if (away.lengthSqr() < 0.01) {
+            return false;
+        }
+        away = away.normalize();
+        for (double d : new double[]{0.9, 1.5}) {
+            for (double dy : new double[]{0.1, 1.1}) {
+                BlockPos probe = BlockPos.containing(
+                        t.getX() + away.x * d, t.getY() + dy, t.getZ() + away.z * d);
+                BlockState state = p.level().getBlockState(probe);
+                if (state.blocksMotion()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
