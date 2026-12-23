@@ -1,0 +1,115 @@
+package dev.nsc64.ht1;
+
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+/**
+ * Config screen: two columns of toggles and sliders. Every change applies
+ * immediately and is saved to config/ht1.properties.
+ */
+public final class Ht1Screen extends Screen {
+    private static final int ROW = 21;
+    private static final int ROW_H = 18;
+    private static final int COL = 190;
+    private static final int GAP = 10;
+
+    private final Screen parent;
+
+    public Ht1Screen(Screen parent) {
+        super(Component.literal("HT1 PvP Bot"));
+        this.parent = parent;
+    }
+
+    private Ht1Config cfg() {
+        return Ht1Client.config;
+    }
+
+    private void save() {
+        cfg().save();
+    }
+
+    @Override
+    protected void init() {
+        Ht1Config c = cfg();
+        int left = this.width / 2 - COL - GAP / 2;
+        int right = this.width / 2 + GAP / 2;
+        int top = 44;
+
+        // ---- left column: toggles ----
+        int y = top;
+        toggle(left, y, "Bot enabled", c.enabled, v -> c.enabled = v); y += ROW;
+        toggle(left, y, "HUD", c.hud, v -> c.hud = v); y += ROW;
+        toggle(left, y, "Target players", c.targetPlayers, v -> c.targetPlayers = v); y += ROW;
+        toggle(left, y, "Target mobs", c.targetMobs, v -> c.targetMobs = v); y += ROW;
+        toggle(left, y, "Crit jump attacks", c.crit, v -> c.crit = v); y += ROW;
+        toggle(left, y, "Combo discipline", c.combo, v -> c.combo = v); y += ROW;
+        toggle(left, y, "Strafe", c.strafe, v -> c.strafe = v); y += ROW;
+        toggle(left, y, "W-tap", c.wTap, v -> c.wTap = v); y += ROW;
+        toggle(left, y, "Jump reset", c.jumpReset, v -> c.jumpReset = v); y += ROW;
+        toggle(left, y, "Shield", c.shield, v -> c.shield = v); y += ROW;
+        toggle(left, y, "Break shields (axe)", c.breakShields, v -> c.breakShields = v);
+
+        // ---- right column: sliders ----
+        y = top;
+        slider(right, y, "Attack range", 2.0, 6.0, c.attackRange, v -> c.attackRange = v); y += ROW;
+        slider(right, y, "Target range", 3.0, 16.0, c.targetRange, v -> c.targetRange = v); y += ROW;
+        slider(right, y, "Aim speed (deg/tick)", 5.0, 90.0, c.aimSpeed, v -> c.aimSpeed = v); y += ROW;
+        slider(right, y, "Aim accuracy", 0.0, 1.0, c.aimAccuracy, v -> c.aimAccuracy = v); y += ROW;
+        slider(right, y, "Prediction", 0.0, 1.0, c.prediction, v -> c.prediction = v); y += ROW;
+        toggle(right, y, "Humanize", c.humanize, v -> c.humanize = v); y += ROW;
+        toggle(right, y, "Auto weapon", c.autoWeapon, v -> c.autoWeapon = v); y += ROW;
+        toggle(right, y, "Auto totem", c.autoTotem, v -> c.autoTotem = v); y += ROW;
+        toggle(right, y, "Heal (eat / potion)", c.heal, v -> c.heal = v); y += ROW;
+        slider(right, y, "Heal at HP", 2.0, 20.0, c.healAt, v -> c.healAt = v); y += ROW;
+        slider(right, y, "Flee at HP", 1.0, 16.0, c.fleeAt, v -> c.fleeAt = v);
+
+        addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
+                .bounds(this.width / 2 - 100, this.height - 30, 98, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Defaults"), b -> {
+            Ht1Config d = new Ht1Config();
+            d.enabled = cfg().enabled;
+            Ht1Client.config = d;
+            save();
+            rebuildWidgets();
+        }).bounds(this.width / 2 + 2, this.height - 30, 98, 20).build());
+    }
+
+    private void toggle(int x, int y, String label, boolean value, java.util.function.Consumer<Boolean> setter) {
+        addRenderableWidget(Button.builder(
+                Component.literal(label + ": " + (value ? "ON" : "OFF")),
+                b -> {
+                    setter.accept(!value);
+                    save();
+                    rebuildWidgets();
+                }).bounds(x, y, COL, ROW_H).build());
+    }
+
+    private void slider(int x, int y, String label, double min, double max, double value,
+                        java.util.function.DoubleConsumer setter) {
+        addRenderableWidget(new Ht1Slider(x, y, COL, ROW_H,
+                Component.literal(label), min, max, value, v -> {
+            setter.accept(v);
+            save();
+        }));
+    }
+
+    @Override
+    public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        super.render(g, mouseX, mouseY, partialTick);
+        g.drawCenteredString(this.font, "HT1 PvP Bot  \u00a78-  G toggle, O menu", this.width / 2, 14, 0xFFFFFF);
+        g.drawCenteredString(this.font,
+                "\u00a77config: config/ht1.properties", this.width / 2, 26, 0xAAAAAA);
+    }
+
+    @Override
+    public void onClose() {
+        this.minecraft.setScreen(parent);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+}
