@@ -1,0 +1,10 @@
+{
+  "pack": {
+    "description": "HT1 sparring arena - test the HT1 PvP bot against armed bots",
+    "pack_format": 61,
+    "supported_formats": {
+      "min_inclusive": 40,
+      "max_inclusive": 99
+    }
+  }
+}

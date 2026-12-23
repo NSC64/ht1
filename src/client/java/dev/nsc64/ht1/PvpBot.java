@@ -118,6 +118,11 @@ public final class PvpBot {
 
     /** Called by the input mixin during the player tick. Null = hands off. */
     public static Inputs desiredInputs() {
+        if (current != null && current.backward) {
+            // Never S+A/S+D: backpedaling while strafing is the robot tell.
+            current.left = false;
+            current.right = false;
+        }
         return current;
     }
 
@@ -155,7 +160,7 @@ public final class PvpBot {
 
     /** Snapshot for the keystrokes overlay (null when the bot isn't controlling). */
     public static Inputs getCurrentInputs() {
-        return current;
+        return desiredInputs();
     }
 
     public static boolean isLeftClickDown() {
