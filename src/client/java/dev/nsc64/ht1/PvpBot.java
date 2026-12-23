@@ -67,7 +67,6 @@ public final class PvpBot {
     // fleeing (hysteresis: enter low, exit high, so it can't flap)
     private static boolean fleeing;
     private static float fleeExitHealth;
-    private static int fleeStartTick;
 
     // advanced sword tech state
     private static int pcritUntil;           // window after taking a hit: falling attack = crit
@@ -75,6 +74,18 @@ public final class PvpBot {
     private static int sprintCritChainUntil; // holding sprint after a sprint hit enables crits
     private static int lastHitTick = -10;
     private static int disableCounterUntil;  // our shield disabled: 10t knockback immunity -> push
+    private static int critJumpCooldownUntil;
+    private static boolean lastAttackWasCrit;
+
+    // target retention: after knockback the target is out of range but we
+    // still know where they are and must chase back instead of idling.
+    private static Entity retainedTarget;
+    private static int retainedUntil;
+    private static Vec3 retainedPos;
+
+    // fighting retreat
+    private static int fleeBlocked;
+    private static int fleeSinceTick;
 
     // healing
     private static boolean consuming;
@@ -182,7 +193,12 @@ public final class PvpBot {
         }
 
         // ---- target ----
-        Entity picked = selectTarget(mc, p);
+        Entity picked = selectTarget(mc, p, now);
+        if (picked != null) {
+            retainedTarget = picked;
+            retainedPos = picked.position();
+            retainedUntil = now + 40;
+        }
         if (picked != target) {
             target = picked;
             combo = 0;
@@ -214,28 +230,29 @@ public final class PvpBot {
 
         lastDistance = Math.sqrt(p.distanceToSqr(target));
 
-        // ---- flee with hysteresis ----
+        // ---- fighting retreat (with hysteresis so it can't flap) ----
         float fleeAt = effectiveFleeHealth(p);
         if (fleeAt > 0) {
+            boolean winning = target instanceof LivingEntity le && le.getHealth() <= 6
+                    && p.getHealth() > le.getHealth() + 4;
             boolean shouldFlee = fleeing
-                    ? p.getHealth() < fleeExitHealth && lastDistance < 16
-                    : p.getHealth() <= fleeAt;
+                    ? p.getHealth() < fleeExitHealth && lastDistance < 16 && now - fleeSinceTick < 160
+                    : p.getHealth() <= fleeAt && !winning;
             if (shouldFlee) {
                 if (!fleeing) {
                     fleeing = true;
                     fleeExitHealth = Math.max(fleeAt + 6, 12);
-                    fleeStartTick = now;
-                    stateLine = "fleeing";
+                    fleeSinceTick = now;
+                    fleeBlocked = 0;
                 }
-                if (p.horizontalCollision && now - fleeStartTick > 25) {
-                    fleeing = false; // cornered: fight back
-                } else {
-                    flee(mc, p);
-                    return;
-                }
-            } else {
-                fleeing = false;
+                stateLine = "retreating";
+                aim(mc, p, target);
+                retreat(mc, p, now);
+                // bait: if they chase into reach, counter-crit them
+                attack(mc, p, target, now);
+                return;
             }
+            fleeing = false;
         } else {
             fleeing = false;
         }
@@ -272,7 +289,7 @@ public final class PvpBot {
 
     // ---------------- targeting ----------------
 
-    private static Entity selectTarget(Minecraft mc, LocalPlayer p) {
+    private static Entity selectTarget(Minecraft mc, LocalPlayer p, int now) {
         Ht1Config cfg = Ht1Client.config;
         double range = cfg.targetRange;
         Entity best = null;
@@ -288,7 +305,7 @@ public final class PvpBot {
             double score;
             if (e instanceof Player other) {
                 if (!cfg.targetPlayers || other.isSpectator() || other.isCreative()
-                        || other.isAlliedTo(p) || !p.hasLineOfSight(e)) {
+                        || other.isAlliedTo(p)) {
                     continue;
                 }
                 score = d * 0.5; // prefer players
@@ -305,7 +322,15 @@ public final class PvpBot {
                 best = e;
             }
         }
-        return best;
+        if (best != null) {
+            return best;
+        }
+        // knocked out of range: keep chasing whoever we were fighting
+        if (retainedTarget != null && retainedTarget.isAlive() && now < retainedUntil
+                && p.distanceToSqr(retainedTarget) < 32 * 32) {
+            return retainedTarget;
+        }
+        return null;
     }
 
     private static Entity nearestThreat(LocalPlayer p, double range) {
@@ -372,6 +397,13 @@ public final class PvpBot {
                 current.forward = true;
             }
         }
+        if (cfg.breakShields && t instanceof LivingEntity le && le.isBlocking()) {
+            // shield up: orbit them to get behind the guard
+            current.left = strafeDir > 0;
+            current.right = strafeDir < 0;
+            current.forward = dist > 2.2;
+            current.backward = false;
+        }
         if (p.horizontalCollision && p.onGround()) {
             current.jump = true; // hop over blocks while chasing
         }
@@ -380,21 +412,31 @@ public final class PvpBot {
         }
     }
 
-    private static void flee(Minecraft mc, LocalPlayer p) {
+    /**
+     * Fighting retreat: backpedal while staying aimed at the target, hop
+     * back, sidestep around obstacles instead of running into walls, and
+     * keep eating when there's room. Gives up and fights if cornered.
+     */
+    private static void retreat(Minecraft mc, LocalPlayer p, int now) {
         Ht1Config cfg = Ht1Client.config;
-        Vec3 away = p.position().subtract(target.position());
-        double len = Math.sqrt(away.x * away.x + away.z * away.z);
-        if (len > 0.001) {
-            float yaw = (float) Math.toDegrees(Math.atan2(-away.x / len, away.z / len));
-            p.setYRot(yaw);
-            p.yRotO = yaw;
+        current.backward = true;
+        if (now % 14 < 2 && p.onGround()) {
+            current.jump = true; // jump back
         }
-        current.forward = true;
-        current.sprint = true;
-        if (p.horizontalCollision && p.onGround()) {
-            current.jump = true;
+        if (p.horizontalCollision) {
+            fleeBlocked++;
+            current.left = strafeDir > 0;
+            current.right = strafeDir < 0;
+            if (p.onGround()) {
+                current.jump = true;
+            }
+            if (fleeBlocked > 12) {
+                fleeing = false; // cornered: fight back
+            }
+        } else if (fleeBlocked > 0) {
+            fleeBlocked--;
         }
-        if (cfg.heal && lastDistance > 8 && nearestThreat(p, 6) == target) {
+        if (cfg.heal && lastDistance > 8 && nearestThreat(p, 6) != target) {
             healTick(mc, p, true);
         }
     }
@@ -464,12 +506,11 @@ public final class PvpBot {
 
     // ---------------- weapons / tools ----------------
 
-    private static int bestHotbarSlot(LocalPlayer p, boolean axe) {
+    private static int bestSwordSlot(LocalPlayer p) {
         int best = -1;
         double bestScore = -1;
         for (int i = 0; i < 9; i++) {
-            ItemStack s = p.getInventory().getItem(i);
-            double score = axe ? axeScore(s) : swordScore(s);
+            double score = swordScore(p.getInventory().getItem(i));
             if (score > bestScore) {
                 bestScore = score;
                 best = i;
@@ -489,8 +530,9 @@ public final class PvpBot {
             punishUntil = now + 30;
         }
         targetWasBlocking = targetBlocking;
-        boolean wantAxe = cfg.breakShields && targetBlocking;
-        int slot = bestHotbarSlot(p, wantAxe);
+        // Sword PvP: always the best sword. (Shields are beaten by circling
+        // behind, not by an axe.)
+        int slot = bestSwordSlot(p);
         if (slot >= 0 && slot != p.getInventory().getSelectedSlot()) {
             selectSlot(p, slot);
         }
@@ -498,10 +540,6 @@ public final class PvpBot {
 
     private static double swordScore(ItemStack s) {
         return !s.isEmpty() && s.is(ItemTags.SWORDS) ? 10 + materialScore(s) : -1;
-    }
-
-    private static double axeScore(ItemStack s) {
-        return !s.isEmpty() && s.is(ItemTags.AXES) ? 10 + materialScore(s) : -1;
     }
 
     private static int materialScore(ItemStack s) {
@@ -612,8 +650,14 @@ public final class PvpBot {
         // crit-spacing: jump from a distance where backing off loses and
         // trading at the end of the jump keeps our knockback small.
         boolean targetHasIFrames = t instanceof LivingEntity le && le.hurtTime > 5;
-        if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.7f
-                && lastDistance > 2.0 && lastDistance < 3.6 && !reacting && !targetHasIFrames) {
+        // Mix sprint-knockback combos and crits instead of hop-spamming:
+        // never jump while combo-ing or right after another attack, and
+        // only sometimes go for a crit even when it would be possible.
+        boolean critAllowed = cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.7f
+                && lastDistance > 2.2 && lastDistance < 3.5 && !reacting && !targetHasIFrames
+                && !targetAirborne && now > critJumpCooldownUntil
+                && RNG.nextFloat() < (lastAttackWasCrit ? 0.25f : 0.55f);
+        if (critAllowed) {
             critJumpTick = now;
             current.jump = true;
             stateLine = "crit jump";
@@ -632,8 +676,9 @@ public final class PvpBot {
         boolean critSatisfied = !critArmed || critReady || now - critJumpTick > 12;
 
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
-        boolean holdingAxe = p.getMainHandItem().is(ItemTags.AXES);
-        boolean axeSpam = targetBlocking && holdingAxe;
+        // Sword-only: a blocking shield eats our hits, so circle to their
+        // back (a hit from behind ignores the shield) instead of swinging.
+        boolean blockHold = targetBlocking && cfg.breakShields && !isBehind(t, p) && !punish;
 
         float want = threshold;
         if (punish) {
@@ -645,11 +690,9 @@ public final class PvpBot {
         if (targetAirborne && falling) {
             want = Math.min(want, 0.8f); // early crit on an airborne opponent
         }
-        if (axeSpam) {
-            want = 0f; // shield disabling works at any cooldown
-        }
 
-        if (!reacting && cd >= want && facing && inReach && !comboHold && critSatisfied && targetVulnerable) {
+        if (!reacting && cd >= want && facing && inReach && !comboHold && !blockHold
+                && critSatisfied && targetVulnerable && p.hasLineOfSight(t)) {
             if (now < attackDelayUntil) {
                 stateLine = "delaying";
                 return;
@@ -672,6 +715,8 @@ public final class PvpBot {
                 sprintCritChainUntil = now + 20;
             }
             lastHitTick = now;
+            lastAttackWasCrit = wasCrit;
+            critJumpCooldownUntil = now + 10;
             threshold = rollThreshold();
             if (cfg.humanize) {
                 attackDelayUntil = now + (RNG.nextInt(10) < 3 ? 1 + RNG.nextInt(2) : 0);
@@ -680,6 +725,8 @@ public final class PvpBot {
             stateLine = pcrit ? "p-crit!" : wasCrit ? "crit hit!" : "hit";
         } else if (!targetVulnerable) {
             stateLine = "waiting (iframes)";
+        } else if (blockHold) {
+            stateLine = "going behind shield";
         } else if (cd < want) {
             stateLine = "cooldown";
         } else if (comboHold) {
@@ -697,6 +744,16 @@ public final class PvpBot {
     }
 
 
+
+    /** True when the target is facing away from us (a backstab ignores shields). */
+    private static boolean isBehind(Entity t, LocalPlayer p) {
+        Vec3 theirLook = Vec3.directionFromRotation(t.getXRot(), t.getYRot());
+        Vec3 toUs = p.position().subtract(t.position());
+        if (toUs.lengthSqr() < 0.01) {
+            return true;
+        }
+        return theirLook.dot(toUs.normalize()) < -0.1;
+    }
 
     private static boolean isFacing(LocalPlayer p, Entity t) {
         Vec3 to = t.getBoundingBox().getCenter().subtract(p.getEyePosition());
