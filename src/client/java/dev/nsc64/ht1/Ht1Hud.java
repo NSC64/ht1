@@ -80,6 +80,14 @@ public final class Ht1Hud {
             if (!reads.isEmpty()) {
                 b.append("  read:").append(reads);
             }
+            int ourPing = PvpBot.getOurPing();
+            int theirPing = PvpBot.getTargetPing();
+            if (ourPing >= 0) {
+                b.append("  ping ").append(ourPing);
+                if (theirPing >= 0) {
+                    b.append("/").append(theirPing);
+                }
+            }
             bottomLine = b.toString();
         } else {
             title = "ON";

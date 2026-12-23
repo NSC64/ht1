@@ -83,6 +83,11 @@ public final class PvpBot {
     private static double distAtOurHit;
     private static boolean predictedShieldNow;
     private static int dodgeUntil;
+    private static int ourPing = -1;
+    private static int targetPing = -1;
+    private static int pingUpdatedTick;
+    private static int turnbackUntil;
+    private static int turnbackCooldownUntil;
     private static int lastUseItemTick = -10;
     private static int consumeAttemptTick = -10;
     private static int slotSwitchedTick = -10;
@@ -274,6 +279,14 @@ public final class PvpBot {
         return defensive;
     }
 
+    public static int getOurPing() {
+        return ourPing;
+    }
+
+    public static int getTargetPing() {
+        return targetPing;
+    }
+
     // ------------------------------------------------------------------
 
     public static void tick(Minecraft mc) {
@@ -431,6 +444,48 @@ public final class PvpBot {
                 oppSwingAge++;
             }
             prevOppSwingTime = opp.swingTime;
+        }
+
+        // ---- ping (read from the tab list, refreshed once a second) ----
+        if (now - pingUpdatedTick >= 20) {
+            pingUpdatedTick = now;
+            if (mc.getConnection() != null) {
+                var self = mc.getConnection().getPlayerInfo(p.getUUID());
+                ourPing = self == null ? -1 : self.getLatency();
+                if (target instanceof Player tp) {
+                    var info = mc.getConnection().getPlayerInfo(tp.getUUID());
+                    targetPing = info == null ? -1 : info.getLatency();
+                } else {
+                    targetPing = -1;
+                }
+            }
+        }
+
+        // ---- turnback fake-out: sprint away for a few ticks, then whip
+        // back into a crit (the report's fake-turnback setup) ----
+        if (turnbackUntil > 0 && now >= turnbackUntil) {
+            turnbackUntil = 0;
+            punishUntil = now + 10;
+            current.jump = true; // jump-crit as we turn back
+        }
+        if (turnbackUntil == 0 && target instanceof Player && now >= turnbackCooldownUntil
+                && lastDistance > 3.0 && lastDistance < 4.5 && lastCooldown > 0.8f
+                && RNG.nextInt(100) < 5) {
+            turnbackUntil = now + 5;
+            turnbackCooldownUntil = now + 120;
+        }
+        if (turnbackUntil > now) {
+            Vec3 away = p.position().subtract(target.position());
+            double len = Math.sqrt(away.x * away.x + away.z * away.z);
+            if (len > 0.001) {
+                float yaw = (float) Math.toDegrees(Math.atan2(-away.x / len, away.z / len));
+                p.setYRot(yaw);
+                p.yRotO = yaw;
+            }
+            current.forward = true;
+            current.sprint = true;
+            stateLine = "turnback fake";
+            return;
         }
 
         // ---- pre-gap: absorption buffer before engaging a player ----
@@ -980,6 +1035,32 @@ public final class PvpBot {
         boolean targetWeak = t instanceof LivingEntity wl && wl.getHealth() <= 6;
         if (targetEating || targetWeak) {
             want = Math.min(want, 0.85f); // punish eating, finish the wounded
+        }
+
+        // ---- sweeps and netcode-dependent hit choice ----
+        // Sweep happens when attacking grounded without a sprint hit: low KB,
+        // wide coverage, good hit-select. Useful vs receding opponents.
+        Vec3 awayFromTarget = p.position().subtract(t.position());
+        boolean targetReceding = awayFromTarget.lengthSqr() > 0.01
+                && t.getDeltaMovement().dot(awayFromTarget.normalize()) < -0.02;
+        boolean targetLowPing = targetPing >= 0 && targetPing < 60;
+        boolean targetHighPing = targetPing >= 100;
+        boolean wantSweep = !targetBlocking
+                && (predictRetreat() || targetReceding)
+                && RNG.nextFloat() < 0.5f;
+        if (wantSweep) {
+            current.sprint = false; // no sprint hit -> the engine sweeps
+            want = Math.min(want, 0.86f);
+            stateLine = "sweep";
+        } else if (airborneSince >= 0) {
+            if (targetHighPing) {
+                // vs high ping: falling sprint hit, extra KB prevents the
+                // immediate counter-attack
+                want = Math.min(want, 0.8f);
+            } else if (targetLowPing && !p.onGround()) {
+                // vs low ping: back sweep, lower KB keeps them in follow-up range
+                current.backward = true;
+            }
         }
         if (rising && inReach) {
             want = Math.min(want, 0.8f); // uppercut: KB hit while still going up
