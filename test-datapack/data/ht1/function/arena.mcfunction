@@ -1,8 +1,7 @@
 # Builds a roofed sparring arena around you and gears you up.
 # Run once:  /function ht1:arena
-gamerule keepInventory true
-gamerule mobGriefing false
-gamerule doFireTick false
+gamerule keep_inventory true
+gamerule mob_griefing false
 difficulty hard
 
 # clear the area, floor, walls, roof
