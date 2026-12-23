@@ -52,8 +52,9 @@ public final class Ht1Hud {
             statusLine = "G toggle   O menu";
         } else if (target != null) {
             boolean fleeing = PvpBot.isFleeing();
-            title = fleeing ? "FLEEING" : "FIGHTING";
-            accent = fleeing ? 0xFFFF5555 : 0xFF55FF55;
+            boolean defensive = PvpBot.isDefensive();
+            title = fleeing ? "RETREAT" : defensive ? "DEFENSIVE" : "FIGHTING";
+            accent = fleeing ? 0xFFFF5555 : defensive ? 0xFFFFAA55 : 0xFF55FF55;
             targetLine = target.getName().getString();
             if (target instanceof LivingEntity le) {
                 hpFrac = Math.max(0, Math.min(1, le.getHealth() / le.getMaxHealth()));

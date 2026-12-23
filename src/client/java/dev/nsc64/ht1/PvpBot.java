@@ -66,7 +66,7 @@ public final class PvpBot {
 
     // fleeing (hysteresis: enter low, exit high, so it can't flap)
     private static boolean fleeing;
-    private static float fleeExitHealth;
+    private static boolean defensive;
 
     // advanced sword tech state
     private static int pcritUntil;           // window after taking a hit: falling attack = crit
@@ -137,6 +137,10 @@ public final class PvpBot {
 
     public static boolean isFleeing() {
         return fleeing;
+    }
+
+    public static boolean isDefensive() {
+        return defensive;
     }
 
     // ------------------------------------------------------------------
@@ -232,31 +236,43 @@ public final class PvpBot {
 
         lastDistance = Math.sqrt(p.distanceToSqr(target));
 
-        // ---- fighting retreat (with hysteresis so it can't flap) ----
+        // ---- low health: short retreat, or a defensive fight ----
+        // Retreat is the exception, not the rule: only near death, only
+        // briefly, and only while the opponent keeps pressing. Otherwise
+        // fight defensively (shield, counter-crit) instead of being passive.
+        defensive = false;
         float fleeAt = effectiveFleeHealth(p);
         if (fleeAt > 0) {
             boolean winning = target instanceof LivingEntity le && le.getHealth() <= 6
                     && p.getHealth() > le.getHealth() + 4;
-            boolean shouldFlee = fleeing
-                    ? p.getHealth() < fleeExitHealth && lastDistance < 16 && now - fleeSinceTick < 90
-                    : p.getHealth() <= fleeAt && !winning;
-            if (shouldFlee) {
+            float veryLow = Math.max(2f, fleeAt - 4f);
+            if (!winning && p.getHealth() <= veryLow && lastDistance < 12) {
                 if (!fleeing) {
                     fleeing = true;
-                    fleeExitHealth = Math.max(fleeAt + 6, 12);
                     fleeSinceTick = now;
                     fleeBlocked = 0;
                     noChaseTicks = 0;
                     prevFleeDist = lastDistance;
                 }
-                stateLine = "retreating";
-                aim(mc, p, target);
-                retreat(mc, p, now);
-                // bait: if they chase into reach, counter-crit them
-                attack(mc, p, target, now);
-                return;
+                boolean done = now - fleeSinceTick > 40
+                        || noChaseTicks > 8
+                        || p.getHealth() > veryLow + 2;
+                if (!done) {
+                    stateLine = "retreating";
+                    aim(mc, p, target);
+                    retreat(mc, p, now);
+                    // bait: if they chase into reach, counter-crit them
+                    attack(mc, p, target, now);
+                    return;
+                }
+                fleeing = false;
+                punishUntil = now + 15;
+            } else if (p.getHealth() <= fleeAt && !winning) {
+                defensive = true;
+                stateLine = "defensive";
+            } else {
+                fleeing = false;
             }
-            fleeing = false;
         } else {
             fleeing = false;
         }
@@ -376,14 +392,23 @@ public final class PvpBot {
             current.sprint = now > sprintOffUntil;
         }
 
-        if (dist > 3.4) {
+        if (critJumpTick >= 0) {
+            // crit-spacing: jump TOWARD them, not away
+            current.forward = true;
+            current.backward = false;
+        } else if (p.hurtTime > 0) {
+            // just hit: push in for the p-crit / hit-select instead of backing off
+            current.forward = true;
+            current.backward = false;
+        } else if (dist > 3.4) {
             current.forward = true;
         } else if (pushing) {
             current.forward = true; // no-KB crit / disable counter: stay glued
         } else if (dist < 1.7) {
             current.backward = true;
         } else {
-            if (dist > 2.8 || punish) {
+            double maxApproach = defensive ? 3.0 : 2.8;
+            if (dist > maxApproach || punish) {
                 current.forward = true;
             } else if (dist < 2.3) {
                 current.backward = true;
@@ -424,21 +449,16 @@ public final class PvpBot {
     private static void retreat(Minecraft mc, LocalPlayer p, int now) {
         Ht1Config cfg = Ht1Client.config;
         current.backward = true;
-        // Don't be passive: if the opponent isn't actually chasing, stop
-        // retreating and turn the bait into an attack.
+        // Track whether they're actually chasing (tick() ends the retreat
+        // when they stop - being passive is worse than fighting).
         if (lastDistance < prevFleeDist - 0.05) {
             noChaseTicks = 0;
         } else {
             noChaseTicks++;
         }
         prevFleeDist = lastDistance;
-        if (noChaseTicks > 12) {
-            fleeing = false;
-            punishUntil = now + 20;
-            return;
-        }
-        if (now % 14 < 2 && p.onGround()) {
-            current.jump = true; // jump back
+        if (now % 10 < 2 && p.onGround()) {
+            current.jump = true; // hop back
         }
         if (p.horizontalCollision) {
             fleeBlocked++;
@@ -618,8 +638,10 @@ public final class PvpBot {
         boolean near = lastDistance < 3.6;
         // Shoving: hold the shield while pushing into a blocking opponent;
         // attacks don't lower it, so we can hit through the guard.
+        // Defensive fights keep the shield up much more.
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
-        boolean wantBlock = near && (lastCooldown < 0.55f || targetBlocking) && critJumpTick < 0;
+        boolean wantBlock = near && (lastCooldown < 0.55f || targetBlocking
+                || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
         if (wantBlock && !p.isBlocking()) {
             mc.gameMode.useItem(p, InteractionHand.OFF_HAND);
         } else if (!wantBlock && p.isBlocking()) {
@@ -686,8 +708,11 @@ public final class PvpBot {
             critJumpTick = -1;
         }
 
-        // combo discipline / crit deflection: let a launched opponent land
+        // Combo discipline / crit deflection: only after OUR hit launched
+        // them, never when they jumped at us on their own (that just handed
+        // them free hits).
         boolean comboHold = cfg.combo && targetAirborne && now - airborneSince < 15
+                && now - lastHitTick < 15
                 && !critReady && !punish && !pcrit;
 
         boolean critArmed = critJumpTick >= 0;
@@ -704,6 +729,9 @@ public final class PvpBot {
         }
         if (pcrit) {
             want = 0.55f; // hit fast during their knockback: free crit
+        }
+        if (p.hurtTime > 0) {
+            want = Math.min(want, 0.8f); // trading: hit back rather than eat it
         }
         if (targetAirborne && falling) {
             want = Math.min(want, 0.8f); // early crit on an airborne opponent
