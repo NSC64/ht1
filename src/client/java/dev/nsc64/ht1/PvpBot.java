@@ -94,6 +94,8 @@ public final class PvpBot {
     private static boolean predictedShieldNow;
     private static int wantOverrideTrade;
     private static int nextPredictiveJump;
+    private static int dodgeUntil;
+    private static int nextDodge;
     private static boolean oppAimingAtUs;
     private static int ourPing = -1;
     private static int targetPing = -1;
@@ -1105,7 +1107,15 @@ public final class PvpBot {
                 && lastDistance < 3.0) {
             if (p.onGround() && cd >= 0.8f) {
                 wantOverrideTrade = now + 3; // hit them before the crit resolves
+            } else if (p.onGround() && t instanceof Player && now >= nextDodge) {
+                // Can't trade: crouch so their falling crit aims over our
+                // lowered head hurtbox. Once per crit, 2 ticks, then 15t.
+                dodgeUntil = now + 2;
+                nextDodge = now + 15;
             }
+        }
+        if (now < dodgeUntil) {
+            current.shift = true;
         }
 
         // Vertical mixups against an opponent who jumped at us:
