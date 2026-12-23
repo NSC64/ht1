@@ -69,6 +69,13 @@ public final class PvpBot {
     private static float fleeExitHealth;
     private static int fleeStartTick;
 
+    // advanced sword tech state
+    private static int pcritUntil;           // window after taking a hit: falling attack = crit
+    private static int noKbUntil;            // after a crit, push into them
+    private static int sprintCritChainUntil; // holding sprint after a sprint hit enables crits
+    private static int lastHitTick = -10;
+    private static int disableCounterUntil;  // our shield disabled: 10t knockback immunity -> push
+
     // healing
     private static boolean consuming;
     private static int slotBeforeConsume = -1;
@@ -152,11 +159,15 @@ public final class PvpBot {
             combo = 0;
             strafeDir = -strafeDir;
             strafeSwitchTick = now + 6 + RNG.nextInt(8);
+            pcritUntil = now + 12; // their knockback lifts us -> crit on the way down
             if (cfg.jumpReset && p.onGround()) {
                 current.jump = true;
             }
             if (wasBlocking && !p.isBlocking()) {
-                ourShieldDisabledUntil = now + 100; // our shield got axe-disabled
+                // our shield got axe-disabled: 10 ticks of knockback immunity
+                ourShieldDisabledUntil = now + 100;
+                disableCounterUntil = now + 10;
+                punishUntil = now + 15;
             }
         }
         wasBlocking = p.isBlocking();
@@ -323,12 +334,23 @@ public final class PvpBot {
     private static void move(LocalPlayer p, Entity t, int now) {
         Ht1Config cfg = Ht1Client.config;
         double dist = lastDistance;
-        boolean sprintOk = now > sprintOffUntil && critJumpTick < 0;
         boolean punish = now < punishUntil;
+        boolean pushing = now < noKbUntil || now < disableCounterUntil;
+        boolean comboing = now - lastHitTick < 8;
+
+        // Sprint: a crit needs no sprint UNLESS we're in the sprint-crit
+        // chain (sprint held after a sprint-knockback attack). Sprint only
+        // matters while moving forward, so leaving it on is harmless.
+        if (critJumpTick >= 0) {
+            current.sprint = now < sprintCritChainUntil;
+        } else {
+            current.sprint = now > sprintOffUntil;
+        }
 
         if (dist > 3.4) {
             current.forward = true;
-            current.sprint = sprintOk;
+        } else if (pushing) {
+            current.forward = true; // no-KB crit / disable counter: stay glued
         } else if (dist < 1.7) {
             current.backward = true;
         } else {
@@ -341,7 +363,14 @@ public final class PvpBot {
                 current.left = strafeDir > 0;
                 current.right = strafeDir < 0;
             }
-            current.sprint = punish && sprintOk;
+        }
+        if (comboing && cfg.strafe) {
+            // circle-strafe while combo-ing: keep one direction, stay close
+            current.left = strafeDir > 0;
+            current.right = strafeDir < 0;
+            if (dist > 2.6) {
+                current.forward = true;
+            }
         }
         if (p.horizontalCollision && p.onGround()) {
             current.jump = true; // hop over blocks while chasing
@@ -531,7 +560,10 @@ public final class PvpBot {
             return;
         }
         boolean near = lastDistance < 3.6;
-        boolean wantBlock = near && lastCooldown < 0.55f && critJumpTick < 0;
+        // Shoving: hold the shield while pushing into a blocking opponent;
+        // attacks don't lower it, so we can hit through the guard.
+        boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
+        boolean wantBlock = near && (lastCooldown < 0.55f || targetBlocking) && critJumpTick < 0;
         if (wantBlock && !p.isBlocking()) {
             mc.gameMode.useItem(p, InteractionHand.OFF_HAND);
         } else if (!wantBlock && p.isBlocking()) {
@@ -561,7 +593,9 @@ public final class PvpBot {
         boolean inReach = eyeDistance(p, t) <= cfg.attackRange;
         boolean reacting = now < acquireTick;
         boolean punish = now < punishUntil;
-        boolean targetVulnerable = !(t instanceof LivingEntity le) || le.hurtTime <= 3 || le.hurtTime > 9;
+        // Vanilla invulnerability is ~10 ticks after a hit; swinging into it
+        // deals nothing. hurtTime counts down so <= 1 means attackable.
+        boolean targetVulnerable = !(t instanceof LivingEntity le) || le.hurtTime <= 1;
 
         if (t instanceof LivingEntity le && !le.onGround()) {
             if (airborneSince < 0) {
@@ -571,25 +605,49 @@ public final class PvpBot {
             airborneSince = -1;
         }
 
-        // crit jump
-        if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.7f && lastDistance < 3.8 && !reacting) {
+        boolean falling = !p.onGround() && p.getDeltaMovement().y < -0.02;
+        boolean pcrit = falling && now < pcritUntil;
+        boolean targetAirborne = airborneSince >= 0;
+
+        // crit-spacing: jump from a distance where backing off loses and
+        // trading at the end of the jump keeps our knockback small.
+        boolean targetHasIFrames = t instanceof LivingEntity le && le.hurtTime > 5;
+        if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.7f
+                && lastDistance > 2.0 && lastDistance < 3.6 && !reacting && !targetHasIFrames) {
             critJumpTick = now;
             current.jump = true;
             stateLine = "crit jump";
             return;
         }
-        boolean falling = !p.onGround() && p.getDeltaMovement().y < -0.02;
         boolean critReady = critJumpTick >= 0 && falling;
         if (critJumpTick >= 0 && now - critJumpTick > 25) {
             critJumpTick = -1;
         }
 
-        boolean comboHold = cfg.combo && airborneSince >= 0 && now - airborneSince < 15
-                && !critReady && !punish;
+        // combo discipline / crit deflection: let a launched opponent land
+        boolean comboHold = cfg.combo && targetAirborne && now - airborneSince < 15
+                && !critReady && !punish && !pcrit;
 
         boolean critArmed = critJumpTick >= 0;
         boolean critSatisfied = !critArmed || critReady || now - critJumpTick > 12;
-        float want = punish ? Math.min(threshold, 0.86f) : threshold;
+
+        boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
+        boolean holdingAxe = p.getMainHandItem().is(ItemTags.AXES);
+        boolean axeSpam = targetBlocking && holdingAxe;
+
+        float want = threshold;
+        if (punish) {
+            want = Math.min(want, 0.86f);
+        }
+        if (pcrit) {
+            want = 0.55f; // hit fast during their knockback: free crit
+        }
+        if (targetAirborne && falling) {
+            want = Math.min(want, 0.8f); // early crit on an airborne opponent
+        }
+        if (axeSpam) {
+            want = 0f; // shield disabling works at any cooldown
+        }
 
         if (!reacting && cd >= want && facing && inReach && !comboHold && critSatisfied && targetVulnerable) {
             if (now < attackDelayUntil) {
@@ -599,18 +657,27 @@ public final class PvpBot {
             mc.gameMode.attack(p, t);
             p.swing(InteractionHand.MAIN_HAND);
             combo++;
-            boolean wasCrit = critReady;
+            boolean wasCrit = critReady || pcrit;
             critJumpTick = -1;
-            if (!wasCrit && cfg.wTap) {
+            if (wasCrit) {
+                // No-KB crit: keep pushing into them; their knockback can't
+                // take you away because you stay close.
+                noKbUntil = now + 6;
+            } else if (cfg.wTap && !targetAirborne) {
+                // W-tap reset: fresh sprint for the next sprint-knockback.
                 sprintOffUntil = now + 3;
                 sTapUntil = now + 2;
+            } else if (!wasCrit) {
+                // combo opportunity: hold sprint to unlock sprint-crits
+                sprintCritChainUntil = now + 20;
             }
+            lastHitTick = now;
             threshold = rollThreshold();
             if (cfg.humanize) {
                 attackDelayUntil = now + (RNG.nextInt(10) < 3 ? 1 + RNG.nextInt(2) : 0);
             }
             aimRefreshTick = 0;
-            stateLine = wasCrit ? "crit hit!" : "hit";
+            stateLine = pcrit ? "p-crit!" : wasCrit ? "crit hit!" : "hit";
         } else if (!targetVulnerable) {
             stateLine = "waiting (iframes)";
         } else if (cd < want) {
@@ -628,6 +695,8 @@ public final class PvpBot {
             current.forward = false;
         }
     }
+
+
 
     private static boolean isFacing(LocalPlayer p, Entity t) {
         Vec3 to = t.getBoundingBox().getCenter().subtract(p.getEyePosition());
