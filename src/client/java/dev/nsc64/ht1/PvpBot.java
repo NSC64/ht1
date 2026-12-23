@@ -499,8 +499,10 @@ public final class PvpBot {
             } else if (oppJustSwung || oppPassive || punish || pushing) {
                 current.forward = true;
             } else if (oppCanHit) {
-                if (dist < 3.05) {
-                    current.backward = true; // bait the whiff
+                // Hold the edge and strafe - don't moonwalk. Step out only
+                // if we're actually inside their reach.
+                if (dist < 2.2) {
+                    current.backward = true;
                 }
             } else if (dist > 2.4) {
                 current.forward = true; // their cooldown is down: press
@@ -855,7 +857,7 @@ public final class PvpBot {
             } else if (cfg.wTap && !targetAirborne) {
                 // W-tap reset: fresh sprint for the next sprint-knockback.
                 sprintOffUntil = now + 3;
-                sTapUntil = now + 2;
+                sTapUntil = now + 1; // 1-tick S-tap, not a moonwalk
             } else if (!wasCrit) {
                 // combo opportunity: hold sprint to unlock sprint-crits
                 sprintCritChainUntil = now + 20;
