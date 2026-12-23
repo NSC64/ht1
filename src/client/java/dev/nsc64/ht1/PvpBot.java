@@ -71,6 +71,8 @@ public final class PvpBot {
     private static int noKbUntil;            // after a crit, push into them
     private static int sprintCritChainUntil; // holding sprint after a sprint hit enables crits
     private static int lastHitTick = -10;
+    private static int lastHitTakenTick = -100;
+    private static int sHoldUntil;           // S-hold combo escape (the one real use of S)
     private static int disableCounterUntil;  // our shield disabled: 10t knockback immunity -> push
     private static int critJumpCooldownUntil;
     private static boolean lastAttackWasCrit;
@@ -249,6 +251,11 @@ public final class PvpBot {
             strafeSwitchTick = now + 6 + RNG.nextInt(8);
             pcritUntil = now + 12; // their knockback lifts us -> crit on the way down
             oppSwingAge = 0;       // they just used their attack
+            if (now - lastHitTakenTick < 20) {
+                // comboed: S-hold takes their knockback but breaks the combo
+                sHoldUntil = now + 6;
+            }
+            lastHitTakenTick = now;
             if (cfg.jumpReset && p.onGround()) {
                 current.jump = true;
             }
@@ -485,6 +492,9 @@ public final class PvpBot {
         if (critJumpTick >= 0) {
             // crit-spacing: jump TOWARD them, not away
             current.forward = true;
+        } else if (now < sHoldUntil) {
+            // S-hold combo escape: eat the big knockback, break the combo
+            current.backward = true;
         } else if (dist > 2.6) {
             current.forward = true;
         } else if (dist < 1.2) {
@@ -761,6 +771,7 @@ public final class PvpBot {
         boolean los = p.hasLineOfSight(t);
         boolean vulnerable = !(t instanceof LivingEntity le) || le.hurtTime <= 1;
 
+        boolean wasAirborne = airborneSince >= 0;
         if (t instanceof LivingEntity le && !le.onGround()) {
             if (airborneSince < 0) {
                 airborneSince = now;
@@ -768,8 +779,22 @@ public final class PvpBot {
         } else {
             airborneSince = -1;
         }
+        boolean justLanded = wasAirborne && airborneSince < 0;
+        if (justLanded && oppSwingAge <= 8) {
+            // Crit deflection: they cancelled sprint to crit us, so they eat
+            // full knockback the moment they land.
+            punishUntil = now + 8;
+        }
 
         boolean falling = !p.onGround() && p.getDeltaMovement().y < -0.02;
+        boolean rising = !p.onGround() && p.getDeltaMovement().y > 0.02;
+
+        // Uppercut: sprint-jump at them from just out of reach; the burst of
+        // speed closes the gap faster than they expect.
+        if (p.onGround() && now > sprintOffUntil && lastDistance > 2.9 && lastDistance < 4.5
+                && RNG.nextFloat() < 0.25f) {
+            current.jump = true;
+        }
 
         // Crit jump: opportunistic only. It arms a jump, it never vetoes a
         // swing - if we land before the crit window we just hit normally.
@@ -799,6 +824,12 @@ public final class PvpBot {
         boolean targetWeak = t instanceof LivingEntity wl && wl.getHealth() <= 6;
         if (targetEating || targetWeak) {
             want = Math.min(want, 0.85f); // punish eating, finish the wounded
+        }
+        if (rising && inReach) {
+            want = Math.min(want, 0.8f); // uppercut: KB hit while still going up
+        }
+        if (defensive && lastDistance < 2.5) {
+            want = Math.min(want, 0.55f); // spam-click to break their sprint
         }
 
         boolean canHit = cd >= want && facing && inReach && los && !blockHold
