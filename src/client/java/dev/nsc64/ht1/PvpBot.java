@@ -58,7 +58,6 @@ public final class PvpBot {
     private static int ourShieldDisabledUntil;
     private static boolean wasBlocking;
     private static float threshold = 0.92f;
-    private static int acquireTick;
     private static Vec3 aimError;
     private static int aimRefreshTick;
     private static int attackDelayUntil;
@@ -284,7 +283,6 @@ public final class PvpBot {
             critJumpTick = -1;
             totemForTarget = -1;
             airborneSince = -1;
-            acquireTick = now + (cfg.humanize ? 3 + RNG.nextInt(5) : 0);
             threshold = rollThreshold();
             if (target == null) {
                 fleeing = false;
@@ -751,12 +749,9 @@ public final class PvpBot {
         Ht1Config cfg = Ht1Client.config;
         float cd = p.getAttackStrengthScale(0.5f);
         boolean facing = isFacing(p, t);
-        boolean inReach = eyeDistance(p, t) <= cfg.attackRange;
-        boolean reacting = now < acquireTick;
-        boolean punish = now < punishUntil;
-        // Vanilla invulnerability is ~10 ticks after a hit; swinging into it
-        // deals nothing. hurtTime counts down so <= 1 means attackable.
-        boolean targetVulnerable = !(t instanceof LivingEntity le) || le.hurtTime <= 1;
+        boolean inReach = eyeDistance(p, t) <= cfg.attackRange + 0.3;
+        boolean los = p.hasLineOfSight(t);
+        boolean vulnerable = !(t instanceof LivingEntity le) || le.hurtTime <= 1;
 
         if (t instanceof LivingEntity le && !le.onGround()) {
             if (airborneSince < 0) {
@@ -767,99 +762,57 @@ public final class PvpBot {
         }
 
         boolean falling = !p.onGround() && p.getDeltaMovement().y < -0.02;
-        boolean pcrit = falling && now < pcritUntil;
-        boolean targetAirborne = airborneSince >= 0;
 
-        // crit-spacing: jump from a distance where backing off loses and
-        // trading at the end of the jump keeps our knockback small.
+        // Crit jump: opportunistic only. It arms a jump, it never vetoes a
+        // swing - if we land before the crit window we just hit normally.
         boolean targetHasIFrames = t instanceof LivingEntity le && le.hurtTime > 5;
-        // Mix sprint-knockback combos and crits instead of hop-spamming:
-        // never jump while combo-ing or right after another attack, and
-        // only sometimes go for a crit even when it would be possible.
-        boolean critAllowed = cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.7f
-                && lastDistance > 2.2 && lastDistance < 3.5 && !reacting && !targetHasIFrames
-                && !targetAirborne && now > critJumpCooldownUntil
-                && RNG.nextFloat() < (lastAttackWasCrit ? 0.5f : 0.8f);
-        if (critAllowed) {
+        if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.75f
+                && lastDistance > 2.0 && lastDistance < 3.4 && !targetHasIFrames
+                && RNG.nextFloat() < 0.6f) {
             critJumpTick = now;
             current.jump = true;
-            stateLine = "crit jump";
-            return;
         }
         boolean critReady = critJumpTick >= 0 && falling;
-        if (critJumpTick >= 0 && now - critJumpTick > 25) {
+        if (critJumpTick >= 0 && (now - critJumpTick > 14 || (!falling && now - critJumpTick > 6))) {
             critJumpTick = -1;
         }
-
-        // Crosshair rule: if the attack indicator is charged and they're in
-        // reach, hit. No combo-holding, no waiting: passivity loses fights.
-        boolean critArmed = critJumpTick >= 0;
-        if (critArmed && cd >= 0.97f && !falling) {
-            critArmed = false; // charged fully mid-jump: take the plain hit
-            critJumpTick = -1;
-        }
-        boolean critSatisfied = !critArmed || critReady || now - critJumpTick > 12;
 
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
-        // Sword-only: a blocking shield eats our hits, so circle to their
-        // back (a hit from behind ignores the shield) instead of swinging.
-        boolean blockHold = targetBlocking && cfg.breakShields && !isBehind(t, p) && !punish;
+        boolean blockHold = targetBlocking && cfg.breakShields && !isBehind(t, p) && now >= punishUntil;
 
         float want = threshold;
-        if (punish) {
-            want = Math.min(want, 0.86f);
+        if (now < punishUntil || oppSwingAge <= 5 || p.hurtTime > 0) {
+            want = Math.min(want, 0.85f);
         }
-        if (pcrit) {
-            want = 0.55f; // hit fast during their knockback: free crit
-        }
-        if (p.hurtTime > 0) {
-            want = Math.min(want, 0.8f); // trading: hit back rather than eat it
-        }
-        if (targetAirborne && falling) {
-            want = Math.min(want, 0.8f); // early crit on an airborne opponent
-        }
-        if (oppSwingAge <= 5) {
-            want = Math.min(want, 0.85f); // they just swung: they can't hit back
+        if (airborneSince >= 0 && falling) {
+            want = Math.min(want, 0.8f);
         }
 
-        boolean los = p.hasLineOfSight(t);
-        canHitNow = cd >= 0.9f && facing && inReach && targetVulnerable && los;
-        // Fail-open: a fully charged crosshair on a visible target in reach
-        // always swings, whatever the fancy tech logic thinks.
-        boolean forced = cd >= 0.99f && facing && inReach && targetVulnerable && los;
-        if (!reacting && (forced || (cd >= want && facing && inReach && !blockHold
-                && critSatisfied && targetVulnerable && los))) {
-            if (now < attackDelayUntil) {
-                stateLine = "delaying";
-                return;
-            }
+        boolean canHit = cd >= want && facing && inReach && los && !blockHold
+                && (vulnerable || cd >= 0.99f);
+        canHitNow = cd >= 0.9f && facing && inReach && vulnerable && los;
+
+        if (canHit) {
             mc.gameMode.attack(p, t);
             p.swing(InteractionHand.MAIN_HAND);
             leftClickFlashUntil = now + 2;
             combo++;
-            boolean wasCrit = critReady || pcrit;
+            boolean wasCrit = critReady;
             critJumpTick = -1;
             if (wasCrit) {
-                // No-KB crit: keep pushing into them; their knockback can't
-                // take you away because you stay close.
-                noKbUntil = now + 6;
-            } else if (cfg.wTap && !targetAirborne) {
-                // W-tap reset: fresh sprint for the next sprint-knockback.
-                sprintOffUntil = now + 3;
-            } else if (!wasCrit) {
-                // combo opportunity: hold sprint to unlock sprint-crits
-                sprintCritChainUntil = now + 20;
+                noKbUntil = now + 6; // no-KB crit: keep pushing into them
+            } else if (cfg.wTap && airborneSince < 0) {
+                sprintOffUntil = now + 3; // W-tap: fresh sprint next hit
+            } else {
+                sprintCritChainUntil = now + 20; // sprint-crit chain
             }
             lastHitTick = now;
             lastAttackWasCrit = wasCrit;
             critJumpCooldownUntil = now + 6;
             threshold = rollThreshold();
-            if (cfg.humanize) {
-                attackDelayUntil = now + (RNG.nextInt(10) < 3 ? 1 + RNG.nextInt(2) : 0);
-            }
             aimRefreshTick = 0;
-            stateLine = pcrit ? "p-crit!" : wasCrit ? "crit hit!" : "hit";
-        } else if (!targetVulnerable) {
+            stateLine = wasCrit ? "crit hit!" : "hit";
+        } else if (!vulnerable) {
             stateLine = "waiting (iframes)";
         } else if (blockHold) {
             stateLine = "going behind shield";
@@ -872,10 +825,7 @@ public final class PvpBot {
         } else {
             stateLine = "waiting";
         }
-
     }
-
-
 
     /** True when the target is facing away from us (a backstab ignores shields). */
     private static boolean isBehind(Entity t, LocalPlayer p) {
@@ -887,13 +837,23 @@ public final class PvpBot {
         return theirLook.dot(toUs.normalize()) < -0.1;
     }
 
+    /**
+     * Aimed at the target's nearest hitbox point, not its center: once we
+     * walk through them the center is behind us, and a center-based check
+     * would veto every swing forever.
+     */
     private static boolean isFacing(LocalPlayer p, Entity t) {
-        Vec3 to = t.getBoundingBox().getCenter().subtract(p.getEyePosition());
-        double len = to.length();
-        if (len < 0.001) {
-            return true;
+        Vec3 eye = p.getEyePosition();
+        AABB bb = t.getBoundingBox();
+        Vec3 nearest = new Vec3(
+                Mth.clamp(eye.x, bb.minX, bb.maxX),
+                Mth.clamp(eye.y, bb.minY, bb.maxY),
+                Mth.clamp(eye.z, bb.minZ, bb.maxZ));
+        Vec3 to = nearest.subtract(eye);
+        if (to.lengthSqr() < 0.25) {
+            return true; // touching or inside: can always hit
         }
-        return p.getLookAngle().dot(to.scale(1 / len)) > 0.7;
+        return p.getLookAngle().dot(to.normalize()) > 0.6;
     }
 
     private static double eyeDistance(LocalPlayer p, Entity t) {
