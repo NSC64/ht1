@@ -47,6 +47,10 @@ public final class PvpBot {
         return Ht1Client.config.tier;
     }
 
+    private static boolean stealth() {
+        return Ht1Client.config.stealth;
+    }
+
     // combat state
     private static Entity target;
     private static int combo;
@@ -396,6 +400,7 @@ public final class PvpBot {
             Tier tr = tier();
             attackDelayUntil = now + (cfg.humanize
                     ? tr.reactionMin() + RNG.nextInt(Math.max(1, tr.reactionMax() - tr.reactionMin() + 1))
+                      + (stealth() ? 1 + RNG.nextInt(2) : 0)
                     : 0);
             threshold = rollThreshold();
             if (target == null) {
@@ -434,7 +439,13 @@ public final class PvpBot {
                 m.jumpSamples++;
             }
             prevTargetOnGround = onGround;
-            if (now - lastHitTick == 5 && lastDistance > distAtOurHit + 1.0) {
+            // Retreat read AFTER our knockback has decayed (16 ticks), and
+            // only if they're still actively moving away - otherwise a
+            // target running toward us looks like a retreat.
+            Vec3 away = target.position().subtract(p.position());
+            if (now - lastHitTick == 16 && away.lengthSqr() > 0.01
+                    && lastDistance > distAtOurHit + 2.0
+                    && target.getDeltaMovement().dot(away.normalize()) > 0.0) {
                 m.retreatAfterHit++;
             }
             StringBuilder rd = new StringBuilder();
@@ -826,6 +837,9 @@ public final class PvpBot {
             float gainPitch = absPitch > 20 ? 0.9f : 0.65f + RNG.nextFloat() * 0.15f;
             // hard human caps: no 55-degree snaps, ever
             float aimCap = (float) Math.min(cfg.aimSpeed, tier().aimCap());
+            if (stealth()) {
+                aimCap *= 0.85f;
+            }
             float capYaw = Math.min(aimCap, 30f);
             float capPitch = Math.min(aimCap, 18f);
             yaw = approachAngle(p.getYRot(), wantYaw, capYaw, gainYaw);
@@ -1021,7 +1035,8 @@ public final class PvpBot {
                 && lastDistance < 3.0) {
             if (p.onGround() && cd >= 0.8f) {
                 wantOverrideTrade = now + 3; // hit them before the crit resolves
-            } else if (p.onGround() && cd < 0.6f && tier().allows(4)) {
+            } else if (p.onGround() && cd < 0.6f && tier().allows(4) && t instanceof Player) {
+                // only players can crit - no point crouching at a zombie hop
                 dodgeUntil = now + 3; // can't trade: dodge for 3 ticks only
             }
         }
@@ -1143,7 +1158,7 @@ public final class PvpBot {
             stateLine = "reacting"; // human reaction time, only ever a few ticks
             return;
         }
-        if (canHit && RNG.nextDouble() < tier().missChance()) {
+        if (canHit && RNG.nextDouble() < tier().missChance() + (stealth() ? 0.02 : 0)) {
             // lower tiers flinch: a beat of hesitation instead of the swing
             attackDelayUntil = now + 2 + RNG.nextInt(2);
             stateLine = "hesitating";

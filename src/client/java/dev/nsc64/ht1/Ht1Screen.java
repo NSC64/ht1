@@ -73,6 +73,7 @@ public final class Ht1Screen extends Screen {
                 toggle(right, y, "Flee from mobs too", c.fleeFromMobs, v -> c.fleeFromMobs = v); y += ROW;
                 toggle(right, y, "Auto weapon", c.autoWeapon, v -> c.autoWeapon = v); y += ROW;
                 toggle(right, y, "Auto totem", c.autoTotem, v -> c.autoTotem = v); y += ROW;
+                toggle(right, y, "Stealth (look human)", c.stealth, v -> c.stealth = v); y += ROW;
                 tierRow(right, y);
                 break;
             case 1:

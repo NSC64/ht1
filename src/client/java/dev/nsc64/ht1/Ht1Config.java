@@ -44,6 +44,11 @@ public final class Ht1Config {
     public boolean jumpReset = true;
     public boolean breakShields = true;
     public boolean debugHitboxes = false;
+    /**
+     * Deliberate imperfection: a small hesitation on some swings, slightly
+     * slower turns and reactions. Keeps all techniques, just looks human.
+     */
+    public boolean stealth = true;
 
     // sustain
     public boolean autoWeapon = true;
@@ -103,6 +108,7 @@ public final class Ht1Config {
             c.wTap = bool(props, "wTap", c.wTap);
             c.jumpReset = bool(props, "jumpReset", c.jumpReset);
             c.debugHitboxes = bool(props, "debugHitboxes", c.debugHitboxes);
+            c.stealth = bool(props, "stealth", c.stealth);
             c.breakShields = bool(props, "breakShields", c.breakShields);
             c.autoWeapon = bool(props, "autoWeapon", c.autoWeapon);
             c.autoTotem = bool(props, "autoTotem", c.autoTotem);
@@ -141,6 +147,7 @@ public final class Ht1Config {
         props.setProperty("wTap", String.valueOf(wTap));
         props.setProperty("jumpReset", String.valueOf(jumpReset));
         props.setProperty("debugHitboxes", String.valueOf(debugHitboxes));
+        props.setProperty("stealth", String.valueOf(stealth));
         props.setProperty("breakShields", String.valueOf(breakShields));
         props.setProperty("autoWeapon", String.valueOf(autoWeapon));
         props.setProperty("autoTotem", String.valueOf(autoTotem));
