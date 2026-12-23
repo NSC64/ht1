@@ -82,6 +82,7 @@ public final class PvpBot {
     private static int retreatCooldownUntil;
     private static double distAtOurHit;
     private static boolean predictedShieldNow;
+    private static int dodgeUntil;
     private static int lastUseItemTick = -10;
     private static int consumeAttemptTick = -10;
     private static int slotSwitchedTick = -10;
@@ -310,11 +311,12 @@ public final class PvpBot {
             strafeSwitchTick = now + 6 + RNG.nextInt(8);
             pcritUntil = now + 12; // their knockback lifts us -> crit on the way down
             oppSwingAge = 0;       // they just used their attack
-            if (now - lastHitTakenTick < 20 && now >= sHoldCooldownUntil) {
-                // comboed twice in a row: briefly S-hold to eat the knockback
-                // and break the combo (6 ticks max, then 2s cooldown)
+            if (now - lastHitTakenTick < 20 && now >= sHoldCooldownUntil
+                    && lastDistance < 3.5 && p.getHealth() < 10) {
+                // comboed twice in a row while hurt: briefly S-hold to eat
+                // the knockback and break the combo (6 ticks, 5s cooldown)
                 sHoldUntil = now + 6;
-                sHoldCooldownUntil = now + 40;
+                sHoldCooldownUntil = now + 100;
             }
             lastHitTakenTick = now;
             if (target instanceof Player) {
@@ -356,6 +358,7 @@ public final class PvpBot {
             critJumpTick = -1;
             totemForTarget = -1;
             airborneSince = -1;
+            sHoldUntil = 0; // a new opponent is never a reason to keep holding S
             // human reaction time before the first swing on a new target
             attackDelayUntil = now + (cfg.humanize ? 2 + RNG.nextInt(4) : 0);
             threshold = rollThreshold();
@@ -609,6 +612,11 @@ public final class PvpBot {
             current.left = strafeDir > 0;
             current.right = strafeDir < 0;
         } else {
+            // Reach priority: forward momentum extends the registered hit
+            // boundary, so when a swing is nearly ready, press in.
+            if (dist > 2.4 && lastCooldown > 0.8f) {
+                current.forward = true;
+            }
             if (cfg.strafe && now >= strafePauseUntil) {
                 current.left = strafeDir > 0;
                 current.right = strafeDir < 0;
@@ -907,6 +915,23 @@ public final class PvpBot {
 
         boolean falling = !p.onGround() && p.getDeltaMovement().y < -0.02;
         boolean rising = !p.onGround() && p.getDeltaMovement().y > 0.02;
+        boolean hpAdvantage = t instanceof LivingEntity hl && p.getHealth() > hl.getHealth() + 4;
+
+        // Vertical mixups against an opponent who jumped at us:
+        //  - ahead on HP: match the jump (QZ protocol) and lead with sprint hits
+        //  - behind on HP: crouch-dodge; the lowered head hurtbox negates their crit
+        if (airborneSince >= 0 && t instanceof LivingEntity vl && vl.getDeltaMovement().y > 0.02
+                && lastDistance < 3.5) {
+            if (hpAdvantage && p.onGround() && RNG.nextFloat() < 0.5f) {
+                current.jump = true;
+            } else if (!hpAdvantage) {
+                dodgeUntil = now + 5;
+            }
+        }
+        if (now < dodgeUntil) {
+            current.shift = true; // crouch-dodge: depresses the head hurtbox
+            current.forward = false;
+        }
 
         // Uppercut: sprint-jump at them from just out of reach; the burst of
         // speed closes the gap faster than they expect.
@@ -924,7 +949,7 @@ public final class PvpBot {
         boolean oppCanHit = oppSwingAge >= OPP_SWORD_COOLDOWN - 2;
         if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.75f
                 && lastDistance > 2.0 && lastDistance < 3.4 && !targetHasIFrames && !jumpRead
-                && !(oppCanHit && lastDistance < 2.8)
+                && !(oppCanHit && lastDistance < 2.8) && !hpAdvantage
                 && RNG.nextFloat() < 0.6f) {
             critJumpTick = now;
             current.jump = true;
@@ -945,6 +970,11 @@ public final class PvpBot {
         }
         if (airborneSince >= 0 && falling) {
             want = Math.min(want, 0.8f);
+        }
+        // "Kit" hit: a sub-90% charge swing on an airborne target freezes their
+        // knockback vector, keeping them inside our reach for the ground combo.
+        if (airborneSince >= 0 && cd >= 0.55f && cd < 0.9f && RNG.nextFloat() < 0.2f) {
+            want = Math.min(want, 0.55f);
         }
         boolean targetEating = t instanceof LivingEntity el && el.isUsingItem() && !el.isBlocking();
         boolean targetWeak = t instanceof LivingEntity wl && wl.getHealth() <= 6;
