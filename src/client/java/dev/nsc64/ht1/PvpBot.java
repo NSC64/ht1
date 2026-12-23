@@ -73,7 +73,6 @@ public final class PvpBot {
     private static int sprintCritChainUntil; // holding sprint after a sprint hit enables crits
     private static int lastHitTick = -10;
     private static int lastHitTakenTick = -100;
-    private static int sHoldUntil;           // S-hold combo escape (the one real use of S)
     private static int disableCounterUntil;  // our shield disabled: 10t knockback immunity -> push
     private static int critJumpCooldownUntil;
     private static boolean lastAttackWasCrit;
@@ -84,6 +83,7 @@ public final class PvpBot {
     private static int lastUseItemTick = -10;
     private static int consumeAttemptTick = -10;
     private static int slotSwitchedTick = -10;
+    private static float yawAtTickStart;
 
     // opponent cooldown model, inferred from their swing animation
     // (LivingEntity.swingTime) and from hits we take. A sword is ready
@@ -177,7 +177,9 @@ public final class PvpBot {
     /** Called by the input mixin during the player tick. Null = hands off. */
     public static Inputs desiredInputs() {
         if (current != null && current.backward) {
-            // Never S+A/S+D: backpedaling while strafing is the robot tell.
+            // Never S+W / S+A / S+D: conflicting keys cancel out and look
+            // robotic. Backing up means backing up.
+            current.forward = false;
             current.left = false;
             current.right = false;
         }
@@ -293,6 +295,7 @@ public final class PvpBot {
         current = new Inputs();
         int now = p.tickCount;
         currentTick = now;
+        yawAtTickStart = p.getYRot();
         lastCooldown = p.getAttackStrengthScale(0.5f);
         lastBlocking = p.isBlocking();
 
@@ -305,10 +308,6 @@ public final class PvpBot {
             strafeSwitchTick = now + 6 + RNG.nextInt(8);
             pcritUntil = now + 12; // their knockback lifts us -> crit on the way down
             oppSwingAge = 0;       // they just used their attack
-            if (now - lastHitTakenTick < 20) {
-                // comboed: S-hold takes their knockback but breaks the combo
-                sHoldUntil = now + 6;
-            }
             lastHitTakenTick = now;
             if (target instanceof Player) {
                 modelFor(target).hitSamples++;
@@ -588,9 +587,6 @@ public final class PvpBot {
         if (critJumpTick >= 0) {
             // crit-spacing: jump TOWARD them, not away
             current.forward = true;
-        } else if (now < sHoldUntil) {
-            // S-hold combo escape: eat the big knockback, break the combo
-            current.backward = true;
         } else if (dist > 2.6) {
             current.forward = true;
         } else if (dist < 1.2) {
@@ -948,9 +944,14 @@ public final class PvpBot {
             want = Math.min(want, 0.55f); // spam-click to break their sprint
         }
 
-        boolean canHit = cd >= want && facing && inReach && los && !blockHold
+        // The server attacks with the rotation it has already received. If we
+        // changed the look this very tick, the attack would arrive with the
+        // previous one (a classic killaura/aim flag), so wait for a settled
+        // rotation.
+        boolean aimSettled = Math.abs(Mth.wrapDegrees(p.getYRot() - yawAtTickStart)) <= 5f;
+        boolean canHit = cd >= want && facing && inReach && los && !blockHold && aimSettled
                 && (vulnerable || cd >= 0.99f);
-        canHitNow = cd >= 0.9f && facing && inReach && vulnerable && los;
+        canHitNow = cd >= 0.9f && facing && inReach && vulnerable && los && aimSettled;
 
         if (canHit && now < attackDelayUntil) {
             stateLine = "reacting"; // human reaction time, only ever a few ticks
