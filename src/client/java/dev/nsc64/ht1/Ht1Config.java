@@ -42,8 +42,8 @@ public final class Ht1Config {
     public boolean strafe = true;
     public boolean wTap = true;
     public boolean jumpReset = true;
-    public boolean shield = true;
     public boolean breakShields = true;
+    public boolean debugHitboxes = false;
 
     // sustain
     public boolean autoWeapon = true;
@@ -102,7 +102,7 @@ public final class Ht1Config {
             c.strafe = bool(props, "strafe", c.strafe);
             c.wTap = bool(props, "wTap", c.wTap);
             c.jumpReset = bool(props, "jumpReset", c.jumpReset);
-            c.shield = bool(props, "shield", c.shield);
+            c.debugHitboxes = bool(props, "debugHitboxes", c.debugHitboxes);
             c.breakShields = bool(props, "breakShields", c.breakShields);
             c.autoWeapon = bool(props, "autoWeapon", c.autoWeapon);
             c.autoTotem = bool(props, "autoTotem", c.autoTotem);
@@ -140,7 +140,7 @@ public final class Ht1Config {
         props.setProperty("strafe", String.valueOf(strafe));
         props.setProperty("wTap", String.valueOf(wTap));
         props.setProperty("jumpReset", String.valueOf(jumpReset));
-        props.setProperty("shield", String.valueOf(shield));
+        props.setProperty("debugHitboxes", String.valueOf(debugHitboxes));
         props.setProperty("breakShields", String.valueOf(breakShields));
         props.setProperty("autoWeapon", String.valueOf(autoWeapon));
         props.setProperty("autoTotem", String.valueOf(autoTotem));

@@ -37,6 +37,12 @@ public final class Ht1Client implements ClientModInitializer {
                 KeyMapping.Category.MISC));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            // Debug view: reuse vanilla's F3+B hitbox + gaze-line rendering.
+            if (client.debugEntries != null && client.player != null
+                    && client.debugEntries.isCurrentlyEnabled(net.minecraft.client.gui.components.debug.DebugScreenEntries.ENTITY_HITBOXES)
+                    != config.debugHitboxes) {
+                client.debugEntries.toggleStatus(net.minecraft.client.gui.components.debug.DebugScreenEntries.ENTITY_HITBOXES);
+            }
             while (toggleKey.consumeClick()) {
                 config.enabled = !config.enabled;
                 config.save();

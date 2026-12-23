@@ -576,7 +576,6 @@ public final class PvpBot {
         aim(mc, p, target);
         manageWeapon(mc, p, target, now);
         manageTotem(p, target);
-        manageShield(mc, p, target, now);
         move(p, target, now);
         attack(mc, p, target, now);
         if (now < sHoldUntil) {
@@ -956,46 +955,7 @@ public final class PvpBot {
 
     // ---------------- shield ----------------
 
-    private static void manageShield(Minecraft mc, LocalPlayer p, Entity t, int now) {
-        Ht1Config cfg = Ht1Client.config;
-        if (!cfg.shield || !tier().allows(3) || !p.getOffhandItem().is(Items.SHIELD)
-                || now < ourShieldDisabledUntil) {
-            return;
-        }
-        boolean near = lastDistance < 3.6;
-        // Shoving: hold the shield while pushing into a blocking opponent;
-        // attacks don't lower it, so we can hit through the guard.
-        // Defensive fights keep the shield up much more.
-        boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
-        // Raise the shield while they're about to be able to hit again
-        // (cooldown almost back) or while our own attack isn't ready.
-        boolean theyCanSoon = oppSwingAge >= 6 && oppSwingAge < OPP_SWORD_COOLDOWN + 2;
-        // Arrows: block when one is actually flying at us.
-        boolean arrowIncoming = false;
-        if (p.level() instanceof net.minecraft.client.multiplayer.ClientLevel level) {
-            for (Entity e : level.entitiesForRendering()) {
-                if (e instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow) {
-                    Vec3 toUs = p.getEyePosition().subtract(arrow.position());
-                    double d2 = toUs.lengthSqr();
-                    if (d2 < 100 && d2 > 0.01 && arrow.getDeltaMovement().dot(toUs.normalize()) > 0.5) {
-                        arrowIncoming = true;
-                        break;
-                    }
-                }
-            }
-        }
-        boolean wantBlock = near && lastCooldown < 0.9f
-                && (lastCooldown < 0.55f || targetBlocking || theyCanSoon || arrowIncoming
-                || (oppAimingAtUs && theyCanSoon)
-                || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
-        if (wantBlock && !p.isBlocking() && now - lastUseItemTick >= 4 && now - slotSwitchedTick >= 1) {
-            lastUseItemTick = now;
-            mc.gameMode.useItem(p, InteractionHand.OFF_HAND);
-            rightClickFlashUntil = now + 2;
-        } else if (!wantBlock && p.isBlocking()) {
-            p.stopUsingItem();
-        }
-    }
+
 
     private static void releaseWeaponBlock(LocalPlayer p) {
         if (p.isBlocking()) {

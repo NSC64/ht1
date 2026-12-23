@@ -67,8 +67,7 @@ public final class Ht1Screen extends Screen {
                 toggle(left, y, "Jump reset", c.jumpReset, v -> c.jumpReset = v);
 
                 y = top;
-                toggle(right, y, "Shield", c.shield, v -> c.shield = v); y += ROW;
-                toggle(right, y, "Shield counter (backstab)", c.breakShields, v -> c.breakShields = v); y += ROW;
+                        toggle(right, y, "Shield counter (backstab)", c.breakShields, v -> c.breakShields = v); y += ROW;
                 toggle(right, y, "Combo discipline", c.combo, v -> c.combo = v); y += ROW;
                 toggle(right, y, "Humanize", c.humanize, v -> c.humanize = v); y += ROW;
                 toggle(right, y, "Flee from mobs too", c.fleeFromMobs, v -> c.fleeFromMobs = v); y += ROW;
@@ -92,7 +91,8 @@ public final class Ht1Screen extends Screen {
             default:
                 toggle(left, y, "HUD", c.hud, v -> c.hud = v); y += ROW;
                 toggle(left, y, "HUD on the right", c.hudRight, v -> c.hudRight = v); y += ROW;
-                toggle(left, y, "Keystrokes overlay", c.keystrokes, v -> c.keystrokes = v);
+                toggle(left, y, "Keystrokes overlay", c.keystrokes, v -> c.keystrokes = v); y += ROW;
+                toggle(left, y, "Hitboxes + gaze (F3+B)", c.debugHitboxes, v -> c.debugHitboxes = v);
                 slider(right, top, "HUD X", 0.0, 200.0, c.hudX, v -> c.hudX = (int) v); y += ROW;
                 slider(right, top + ROW, "HUD Y", 0.0, 120.0, c.hudY, v -> c.hudY = (int) v);
                 break;
