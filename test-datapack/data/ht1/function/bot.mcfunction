@@ -10,5 +10,6 @@ item replace entity @e[type=minecraft:zombie,sort=nearest,limit=1] armor.head wi
 item replace entity @e[type=minecraft:zombie,sort=nearest,limit=1] armor.chest with minecraft:netherite_chestplate
 item replace entity @e[type=minecraft:zombie,sort=nearest,limit=1] armor.legs with minecraft:netherite_leggings
 item replace entity @e[type=minecraft:zombie,sort=nearest,limit=1] armor.feet with minecraft:netherite_boots
-effect give @e[type=minecraft:zombie,sort=nearest,limit=1] minecraft:instant_health 1 5 true
+# zombies are undead: instant DAMAGE heals them (instant health would kill)
+effect give @e[type=minecraft:zombie,sort=nearest,limit=1] minecraft:instant_damage 1 5 true
 effect give @e[type=minecraft:zombie,sort=nearest,limit=1] minecraft:fire_resistance 999999 0 true
