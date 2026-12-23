@@ -89,6 +89,7 @@ public final class PvpBot {
     private static int critJumpCooldownUntil;
     private static boolean lastAttackWasCrit;
     private static int nextCollisionJump;
+    private static int wallStuck;
     private static int retreatCooldownUntil;
     private static double distAtOurHit;
     private static boolean predictedShieldNow;
@@ -725,6 +726,17 @@ public final class PvpBot {
                 best = e;
             }
         }
+        // Hard lock: once fighting someone, don't wander off to a slightly
+        // closer entity. Only a player that just attacked us (best is a
+        // player within 6 blocks) can steal focus, or the target dying /
+        // leaving 1.5x range.
+        if (target != null && target.isAlive()
+                && p.distanceToSqr(target) < range * range * 2.25) {
+            if (best instanceof Player && p.distanceToSqr(best) < 36) {
+                return best;
+            }
+            return target;
+        }
         if (best != null) {
             return best;
         }
@@ -809,12 +821,27 @@ public final class PvpBot {
             current.forward = dist > 2.2;
             current.backward = false;
         }
-        // hop over obstacles, but at most every 8 ticks: holding jump into
-        // a wall every tick is the "keeps pressing space" tell.
-        if (now >= nextCollisionJump
-                && ((p.horizontalCollision && p.onGround()) || (t.getY() - p.getY() > 1.0 && p.horizontalCollision))) {
-            current.jump = true;
-            nextCollisionJump = now + 8;
+        // Wall handling: hop it; if still stuck after a few tries, slide
+        // sideways around it (jumping alone cannot clear a 2-block wall).
+        if (p.horizontalCollision && p.onGround()) {
+            wallStuck++;
+            if (now >= nextCollisionJump) {
+                current.jump = true;
+                nextCollisionJump = now + 4;
+            }
+            if (wallStuck > 6) {
+                boolean leftBlocked = blockedSide(p, true);
+                boolean rightBlocked = blockedSide(p, false);
+                if (!leftBlocked) {
+                    current.left = true;
+                    current.right = false;
+                } else if (!rightBlocked) {
+                    current.right = true;
+                    current.left = false;
+                }
+            }
+        } else {
+            wallStuck = 0;
         }
         // Sprint only while actually moving - the server never sees a
         // sprinting-but-standing player from a vanilla client.
@@ -1107,9 +1134,12 @@ public final class PvpBot {
                 && lastDistance < 3.0) {
             if (p.onGround() && cd >= 0.8f) {
                 wantOverrideTrade = now + 3; // hit them before the crit resolves
-            } else if (p.onGround() && t instanceof Player && now >= nextDodge) {
-                // Can't trade: crouch so their falling crit aims over our
-                // lowered head hurtbox. Once per crit, 2 ticks, then 15t.
+            } else if (p.onGround() && t instanceof Player && now >= nextDodge
+                    && oppSwingAge >= OPP_SWORD_COOLDOWN - 3
+                    && opponentLookingAtUs(t, p)) {
+                // Can't trade AND their hit can actually land: crouch so
+                // their falling crit aims over our lowered head hurtbox.
+                // Once per crit, 2 ticks, then 15t.
                 dodgeUntil = now + 2;
                 nextDodge = now + 15;
             }
@@ -1295,6 +1325,23 @@ public final class PvpBot {
         } else {
             stateLine = "waiting";
         }
+    }
+
+    /** True when the block to one side of the player is solid (feet or head). */
+    private static boolean blockedSide(LocalPlayer p, boolean left) {
+        double rad = Math.toRadians(p.getYRot());
+        double fx = -Math.sin(rad);
+        double fz = Math.cos(rad);
+        double px = left ? fz : -fz;
+        double pz = left ? -fx : fx;
+        for (double dy : new double[]{0.1, 1.0}) {
+            BlockPos probe = BlockPos.containing(
+                    p.getX() + px * 0.9, p.getY() + dy, p.getZ() + pz * 0.9);
+            if (p.level().getBlockState(probe).blocksMotion()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** True when there's a wall right behind the target (their knockback stacks). */
