@@ -51,7 +51,8 @@ public final class Ht1Screen extends Screen {
         toggle(left, y, "Shield", c.shield, v -> c.shield = v); y += ROW;
         toggle(left, y, "Shield counter (backstab)", c.breakShields, v -> c.breakShields = v); y += ROW;
         toggle(left, y, "Flee from mobs too", c.fleeFromMobs, v -> c.fleeFromMobs = v); y += ROW;
-        toggle(left, y, "HUD on the right", c.hudRight, v -> c.hudRight = v);
+        toggle(left, y, "HUD on the right", c.hudRight, v -> c.hudRight = v); y += ROW;
+        toggle(left, y, "Keystrokes overlay", c.keystrokes, v -> c.keystrokes = v);
 
         // ---- right column: sliders ----
         y = top;

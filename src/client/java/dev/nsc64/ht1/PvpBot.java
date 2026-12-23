@@ -86,6 +86,11 @@ public final class PvpBot {
     private static Entity oppTrackedEntity;
     private static boolean canHitNow;
 
+    // keystrokes overlay: mouse buttons aren't in Inputs, so flash them
+    private static int currentTick;
+    private static int leftClickFlashUntil;
+    private static int rightClickFlashUntil;
+
     // target retention: after knockback the target is out of range but we
     // still know where they are and must chase back instead of idling.
     private static Entity retainedTarget;
@@ -146,6 +151,19 @@ public final class PvpBot {
 
     public static boolean canHitNow() {
         return canHitNow;
+    }
+
+    /** Snapshot for the keystrokes overlay (null when the bot isn't controlling). */
+    public static Inputs getCurrentInputs() {
+        return current;
+    }
+
+    public static boolean isLeftClickDown() {
+        return currentTick <= leftClickFlashUntil;
+    }
+
+    public static boolean isRightClickDown() {
+        return currentTick <= rightClickFlashUntil;
     }
 
     /** What the bot is doing with WASD right now, for the HUD. */
@@ -211,6 +229,7 @@ public final class PvpBot {
         }
         current = new Inputs();
         int now = p.tickCount;
+        currentTick = now;
         lastCooldown = p.getAttackStrengthScale(0.5f);
         lastBlocking = p.isBlocking();
 
@@ -720,6 +739,7 @@ public final class PvpBot {
                 || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
         if (wantBlock && !p.isBlocking()) {
             mc.gameMode.useItem(p, InteractionHand.OFF_HAND);
+            rightClickFlashUntil = now + 2;
         } else if (!wantBlock && p.isBlocking()) {
             p.stopUsingItem();
         }
@@ -824,6 +844,7 @@ public final class PvpBot {
             }
             mc.gameMode.attack(p, t);
             p.swing(InteractionHand.MAIN_HAND);
+            leftClickFlashUntil = now + 2;
             combo++;
             boolean wasCrit = critReady || pcrit;
             critJumpTick = -1;
@@ -977,6 +998,7 @@ public final class PvpBot {
         selectSlot(p, slot);
         if (!p.isUsingItem()) {
             mc.gameMode.useItem(p, InteractionHand.MAIN_HAND);
+            rightClickFlashUntil = p.tickCount + 2;
         }
     }
 

@@ -21,6 +21,7 @@ public final class Ht1Config {
     public int hudX = 4;
     public int hudY = 4;
     public boolean hudRight = true;
+    public boolean keystrokes = true;
 
     // targets
     public boolean targetPlayers = true;
@@ -82,6 +83,7 @@ public final class Ht1Config {
             c.hudX = intVal(props, "hudX", c.hudX);
             c.hudY = intVal(props, "hudY", c.hudY);
             c.hudRight = bool(props, "hudRight", c.hudRight);
+            c.keystrokes = bool(props, "keystrokes", c.keystrokes);
             c.targetPlayers = bool(props, "targetPlayers", c.targetPlayers);
             c.targetMobs = bool(props, "targetMobs", c.targetMobs);
             c.targetRange = dbl(props, "targetRange", c.targetRange);
@@ -118,6 +120,7 @@ public final class Ht1Config {
         props.setProperty("hudX", String.valueOf(hudX));
         props.setProperty("hudY", String.valueOf(hudY));
         props.setProperty("hudRight", String.valueOf(hudRight));
+        props.setProperty("keystrokes", String.valueOf(keystrokes));
         props.setProperty("targetPlayers", String.valueOf(targetPlayers));
         props.setProperty("targetMobs", String.valueOf(targetMobs));
         props.setProperty("targetRange", String.valueOf(targetRange));

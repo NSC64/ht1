@@ -33,6 +33,7 @@ public final class Ht1Hud {
         if (mc.player == null || mc.debugEntries.isOverlayVisible()) {
             return;
         }
+        keystrokes(g, mc, cfg);
 
         // ---- collect the lines ----
         String title;
@@ -140,5 +141,44 @@ public final class Ht1Hud {
     private static void bar(GuiGraphics g, int x, int y, int w, int h, float frac, int color) {
         g.fill(x, y, x + w, y + h, 0x66000000);
         g.fill(x, y, x + Math.round(w * frac), y + h, color);
+    }
+
+    // ---------------- brainrot keystrokes ----------------
+
+    private static final int KEY = 15;
+    private static final int GAP = 2;
+    private static final int KS_ACCENT = 0xCC55FF55;
+
+    private static void keystrokes(GuiGraphics g, Minecraft mc, Ht1Config cfg) {
+        if (!cfg.keystrokes) {
+            return;
+        }
+        PvpBot.Inputs in = PvpBot.getCurrentInputs();
+        int x = 4;
+        int y = 4;
+        int step = KEY + GAP;
+        int blockW = KEY * 3 + GAP * 2;
+
+        key(g, mc, x + step, y, KEY, "W", in != null && in.forward);
+        key(g, mc, x, y + step, KEY, "A", in != null && in.left);
+        key(g, mc, x + step, y + step, KEY, "S", in != null && in.backward);
+        key(g, mc, x + 2 * step, y + step, KEY, "D", in != null && in.right);
+        key(g, mc, x + 3 * step + 2, y, KEY, "L", PvpBot.isLeftClickDown(), 0xCCFF5555);
+        key(g, mc, x + 3 * step + 2, y + step, KEY, "R", PvpBot.isRightClickDown(), 0xCC5555FF);
+        key(g, mc, x, y + 2 * step, blockW, "JUMP", in != null && in.jump);
+        key(g, mc, x, y + 3 * step, blockW / 2, "SPR", in != null && in.sprint);
+        key(g, mc, x + blockW / 2 + GAP, y + 3 * step, blockW / 2 - GAP, "SNK", in != null && in.shift);
+    }
+
+    private static void key(GuiGraphics g, Minecraft mc, int x, int y, int w, String label, boolean down) {
+        key(g, mc, x, y, w, label, down, KS_ACCENT);
+    }
+
+    private static void key(GuiGraphics g, Minecraft mc, int x, int y, int w, String label, boolean down, int accent) {
+        g.fill(x, y, x + w, y + KEY, down ? accent : 0x99000000);
+        int color = down ? 0xFF000000 : 0xFFAAAAAA;
+        int tx = x + (w - mc.font.width(label)) / 2;
+        int ty = y + (KEY - 8) / 2 + 1;
+        g.drawString(mc.font, label, tx, ty, color, false);
     }
 }
