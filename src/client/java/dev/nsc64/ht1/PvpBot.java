@@ -77,7 +77,7 @@ public final class PvpBot {
     private static int critJumpCooldownUntil;
     private static boolean lastAttackWasCrit;
     private static int nextCollisionJump;
-    private static int nextBackpedal;
+    private static int retreatCooldownUntil;
     private static int lastUseItemTick = -10;
     private static int consumeAttemptTick = -10;
 
@@ -335,7 +335,7 @@ public final class PvpBot {
             boolean winning = target instanceof LivingEntity le && le.getHealth() <= 6
                     && p.getHealth() > le.getHealth() + 4;
             float veryLow = Math.max(2f, fleeAt - 4f);
-            if (!winning && p.getHealth() <= veryLow && lastDistance < 12) {
+            if (!winning && p.getHealth() <= veryLow && lastDistance < 12 && now >= retreatCooldownUntil) {
                 if (!fleeing) {
                     fleeing = true;
                     fleeSinceTick = now;
@@ -356,6 +356,7 @@ public final class PvpBot {
                 }
                 fleeing = false;
                 punishUntil = now + 15;
+                retreatCooldownUntil = now + 80; // don't retreat-loop while bleeding
             } else if (p.getHealth() <= fleeAt && !winning) {
                 defensive = true;
                 stateLine = "defensive";
@@ -493,9 +494,11 @@ public final class PvpBot {
             current.forward = true;
         } else if (pushing) {
             current.forward = true; // no-KB crit / disable counter: stay glued
-        } else if (dist < 1.2 && now >= nextBackpedal) {
-            current.backward = true; // pulsed, never held: 2 ticks every 8
-            nextBackpedal = now + 8;
+        } else if (dist < 1.2) {
+            // walk through them (inside the hitbox) instead of moonwalking
+            current.forward = true;
+            current.left = strafeDir > 0;
+            current.right = strafeDir < 0;
         } else {
             // In-and-out spacing, driven by their cooldown:
             //  - they just swung / are passive -> press in
@@ -509,11 +512,9 @@ public final class PvpBot {
             } else if (oppJustSwung || oppPassive || punish || pushing) {
                 current.forward = true;
             } else if (oppCanHit) {
-                // Hold the edge and strafe - don't moonwalk. Only peel out
-                // when literally jammed inside their hitbox.
-                if (dist < 1.2 && now >= nextBackpedal) {
-                    current.backward = true;
-                    nextBackpedal = now + 8;
+                // Hold the edge and strafe - never moonwalk.
+                if (dist < 1.2) {
+                    current.forward = true; // walk through them
                 }
             } else if (dist > 2.4) {
                 current.forward = true; // their cooldown is down: press
