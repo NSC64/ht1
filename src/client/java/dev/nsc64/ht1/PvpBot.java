@@ -94,6 +94,7 @@ public final class PvpBot {
     private static boolean predictedShieldNow;
     private static int dodgeUntil;
     private static int wantOverrideTrade;
+    private static int nextPredictiveJump;
     private static boolean oppAimingAtUs;
     private static int ourPing = -1;
     private static int targetPing = -1;
@@ -137,12 +138,71 @@ public final class PvpBot {
     private static boolean consuming;
     private static int slotBeforeConsume = -1;
 
+    enum OppState {APPROACH, RETREAT, STRAFE, JUMP, FALL, BLOCK, ATTACK, IDLE}
+
     // opponent pattern model ("reads"), sampled per player entity
     private static final class OpponentModel {
         int hitSamples;       // times they hit us
         int shieldAfterHit;   // ... and raised a shield right after
         int jumpSamples;      // times they jumped while we were close
         int retreatAfterHit;  // times they backed off after landing a hit
+
+        // Markov chain over observed states: what do they do after what?
+        final java.util.EnumMap<OppState, java.util.EnumMap<OppState, Integer>> transitions =
+                new java.util.EnumMap<>(OppState.class);
+        OppState lastState = OppState.IDLE;
+
+        void observe(OppState now) {
+            if (now == lastState) {
+                return;
+            }
+            transitions.computeIfAbsent(lastState, k -> new java.util.EnumMap<>(OppState.class))
+                    .merge(now, 1, Integer::sum);
+            lastState = now;
+        }
+
+        /** Most likely next state, or null without enough evidence. */
+        OppState predictNext() {
+            var from = transitions.get(lastState);
+            if (from == null) {
+                return null;
+            }
+            int total = from.values().stream().mapToInt(Integer::intValue).sum();
+            if (total < 3) {
+                return null;
+            }
+            return from.entrySet().stream()
+                    .max(java.util.Map.Entry.comparingByValue())
+                    .map(java.util.Map.Entry::getKey)
+                    .orElse(null);
+        }
+    }
+
+    private static OppState markovNext;
+
+    private static OppState classify(LocalPlayer p, Entity t, int now) {
+        if (t instanceof LivingEntity le && le.isBlocking()) {
+            return OppState.BLOCK;
+        }
+        if (oppSwingAge <= 2) {
+            return OppState.ATTACK;
+        }
+        if (!t.onGround()) {
+            return t.getDeltaMovement().y > 0.02 ? OppState.JUMP : OppState.FALL;
+        }
+        Vec3 toUs = p.position().subtract(t.position());
+        Vec3 vel = t.getDeltaMovement();
+        if (vel.horizontalDistanceSqr() > 0.0025 && toUs.lengthSqr() > 0.01) {
+            double dot = vel.dot(toUs.normalize());
+            if (dot > 0.03) {
+                return OppState.APPROACH;
+            }
+            if (dot < -0.03) {
+                return OppState.RETREAT;
+            }
+            return OppState.STRAFE;
+        }
+        return OppState.IDLE;
     }
 
     private static final Map<Integer, OpponentModel> OPPONENTS = new HashMap<>();
@@ -170,17 +230,20 @@ public final class PvpBot {
             return false;
         }
         OpponentModel m = OPPONENTS.get(target.getId());
-        return m != null && m.hitSamples >= 3 && m.shieldAfterHit * 2 >= m.hitSamples;
+        return markovNext == OppState.BLOCK
+                || (m != null && m.hitSamples >= 3 && m.shieldAfterHit * 2 >= m.hitSamples);
     }
 
     private static boolean predictJump() {
-        return tier().allows(6) && target instanceof Player && OPPONENTS.containsKey(target.getId())
-                && OPPONENTS.get(target.getId()).jumpSamples >= 3;
+        return tier().allows(6) && target instanceof Player
+                && (markovNext == OppState.JUMP || (OPPONENTS.containsKey(target.getId())
+                && OPPONENTS.get(target.getId()).jumpSamples >= 3));
     }
 
     private static boolean predictRetreat() {
-        return tier().allows(6) && target instanceof Player && OPPONENTS.containsKey(target.getId())
-                && OPPONENTS.get(target.getId()).retreatAfterHit >= 3;
+        return tier().allows(6) && target instanceof Player
+                && (markovNext == OppState.RETREAT || (OPPONENTS.containsKey(target.getId())
+                && OPPONENTS.get(target.getId()).retreatAfterHit >= 3));
     }
 
     public static String getReadLabel() {
@@ -431,6 +494,8 @@ public final class PvpBot {
         // ---- pattern sampling (players only) ----
         if (target instanceof Player) {
             OpponentModel m = modelFor(target);
+            m.observe(classify(p, target, now));
+            markovNext = tier().allows(6) ? m.predictNext() : null;
             if (now < pendingHitSampleUntil && target instanceof LivingEntity le
                     && le.isBlocking() && !hitSampleShielded) {
                 hitSampleShielded = true;
@@ -465,6 +530,7 @@ public final class PvpBot {
         } else {
             readLabel = "";
             predictedShieldNow = false;
+            markovNext = null;
         }
 
         // ---- opponent cooldown tracking (from their swing animation) ----
@@ -1087,6 +1153,17 @@ public final class PvpBot {
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
         boolean theyAimAtUs = opponentLookingAtUs(t, p);
         oppAimingAtUs = theyAimAtUs;
+
+        // Predictive jump-reset: if their attack is about to land (cooldown
+        // almost back, aimed at us, in reach - or the Markov model says
+        // ATTACK next), jump NOW so the hit lands while we're rising and
+        // the knockback is absorbed vertically.
+        boolean attackIncoming = (oppSwingAge >= OPP_SWORD_COOLDOWN - 2 && theyAimAtUs && lastDistance < 3.2)
+                || markovNext == OppState.ATTACK;
+        if (attackIncoming && p.onGround() && now >= nextPredictiveJump && tier().allows(6)) {
+            current.jump = true;
+            nextPredictiveJump = now + 12;
+        }
         // Walkthrough timing: from inside/behind the hitbox a hit lands
         // regardless of the shield, so never hold the swing there.
         boolean insideHitbox = eyeDistance(p, t) < 1.0;
