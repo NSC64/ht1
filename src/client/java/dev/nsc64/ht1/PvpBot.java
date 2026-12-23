@@ -88,6 +88,7 @@ public final class PvpBot {
     private static boolean predictedShieldNow;
     private static int dodgeUntil;
     private static int wantOverrideTrade;
+    private static boolean oppAimingAtUs;
     private static int ourPing = -1;
     private static int targetPing = -1;
     private static int pingUpdatedTick;
@@ -284,6 +285,10 @@ public final class PvpBot {
 
     public static boolean isDefensive() {
         return defensive;
+    }
+
+    public static boolean isOpponentAimingAtUs() {
+        return oppAimingAtUs;
     }
 
     public static int getOurPing() {
@@ -981,6 +986,7 @@ public final class PvpBot {
         }
         boolean wantBlock = near && lastCooldown < 0.9f
                 && (lastCooldown < 0.55f || targetBlocking || theyCanSoon || arrowIncoming
+                || (oppAimingAtUs && theyCanSoon)
                 || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
         if (wantBlock && !p.isBlocking() && now - lastUseItemTick >= 4 && now - slotSwitchedTick >= 1) {
             lastUseItemTick = now;
@@ -1095,6 +1101,8 @@ public final class PvpBot {
         }
 
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
+        boolean theyAimAtUs = opponentLookingAtUs(t, p);
+        oppAimingAtUs = theyAimAtUs;
         // Read: they shield right after hitting us -> orbit before they raise it.
         boolean blockHold = (targetBlocking || predictedShieldNow) && cfg.breakShields
                 && !isBehind(t, p) && now >= punishUntil;
@@ -1102,6 +1110,9 @@ public final class PvpBot {
         float want = threshold;
         if (now < punishUntil || oppSwingAge <= 5 || p.hurtTime > 0) {
             want = Math.min(want, 0.85f);
+        }
+        if (!theyAimAtUs) {
+            want = Math.min(want, 0.85f); // they're looking elsewhere: free window
         }
         if (airborneSince >= 0 && falling) {
             want = Math.min(want, 0.8f);
@@ -1210,6 +1221,22 @@ public final class PvpBot {
         } else {
             stateLine = "waiting";
         }
+    }
+
+    /**
+     * Where the opponent is actually looking (head yaw, not body yaw) and
+     * whether that is at us. The client receives head rotations for
+     * rendering, so this is legitimate information.
+     */
+    private static boolean opponentLookingAtUs(Entity t, LocalPlayer p) {
+        Vec3 toUs = p.getEyePosition().subtract(t.getEyePosition());
+        if (toUs.lengthSqr() < 0.01) {
+            return true;
+        }
+        Vec3 look = t instanceof LivingEntity le
+                ? Vec3.directionFromRotation(le.getXRot(), le.yHeadRot)
+                : t.getViewVector(1f);
+        return look.dot(toUs.normalize()) > 0.7;
     }
 
     /** True when the target is facing away from us (a backstab ignores shields). */

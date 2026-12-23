@@ -80,6 +80,9 @@ public final class Ht1Hud {
             if (!reads.isEmpty()) {
                 b.append("  read:").append(reads);
             }
+            if (PvpBot.isOpponentAimingAtUs()) {
+                b.append("  aimed");
+            }
             int ourPing = PvpBot.getOurPing();
             int theirPing = PvpBot.getTargetPing();
             if (ourPing >= 0) {
