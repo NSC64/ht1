@@ -76,6 +76,10 @@ public final class Ht1Hud {
             if (PvpBot.canHitNow()) {
                 b.append("  HIT!");
             }
+            String reads = PvpBot.getReadLabel();
+            if (!reads.isEmpty()) {
+                b.append("  read:").append(reads);
+            }
             bottomLine = b.toString();
         } else {
             title = "ON";

@@ -21,6 +21,8 @@ import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Random;
 
 /**
@@ -78,6 +80,8 @@ public final class PvpBot {
     private static boolean lastAttackWasCrit;
     private static int nextCollisionJump;
     private static int retreatCooldownUntil;
+    private static double distAtOurHit;
+    private static boolean predictedShieldNow;
     private static int lastUseItemTick = -10;
     private static int consumeAttemptTick = -10;
 
@@ -110,6 +114,59 @@ public final class PvpBot {
     // healing
     private static boolean consuming;
     private static int slotBeforeConsume = -1;
+
+    // opponent pattern model ("reads"), sampled per player entity
+    private static final class OpponentModel {
+        int hitSamples;       // times they hit us
+        int shieldAfterHit;   // ... and raised a shield right after
+        int jumpSamples;      // times they jumped while we were close
+        int retreatAfterHit;  // times they backed off after landing a hit
+    }
+
+    private static final Map<Integer, OpponentModel> OPPONENTS = new HashMap<>();
+    private static int pendingHitSampleUntil;
+    private static boolean hitSampleShielded;
+    private static boolean prevTargetOnGround;
+    private static String readLabel = "";
+
+    // brainrot flicks
+    private static int nextFlick;
+    private static float flickOffset;
+    private static int spinUntil;
+
+    private static OpponentModel modelFor(Entity e) {
+        OpponentModel m = OPPONENTS.get(e.getId());
+        if (m == null) {
+            if (OPPONENTS.size() > 32) {
+                OPPONENTS.clear(); // long session: forget old opponents
+            }
+            m = new OpponentModel();
+            OPPONENTS.put(e.getId(), m);
+        }
+        return m;
+    }
+
+    private static boolean predictShield() {
+        if (!(target instanceof Player)) {
+            return false;
+        }
+        OpponentModel m = OPPONENTS.get(target.getId());
+        return m != null && m.hitSamples >= 3 && m.shieldAfterHit * 2 >= m.hitSamples;
+    }
+
+    private static boolean predictJump() {
+        return target instanceof Player && OPPONENTS.containsKey(target.getId())
+                && OPPONENTS.get(target.getId()).jumpSamples >= 3;
+    }
+
+    private static boolean predictRetreat() {
+        return target instanceof Player && OPPONENTS.containsKey(target.getId())
+                && OPPONENTS.get(target.getId()).retreatAfterHit >= 3;
+    }
+
+    public static String getReadLabel() {
+        return readLabel;
+    }
 
     // hud snapshot
     private static String stateLine = "idle";
@@ -256,6 +313,11 @@ public final class PvpBot {
                 sHoldUntil = now + 6;
             }
             lastHitTakenTick = now;
+            if (target instanceof Player) {
+                modelFor(target).hitSamples++;
+                pendingHitSampleUntil = now + 10;
+                hitSampleShielded = false;
+            }
             if (cfg.jumpReset && p.onGround()) {
                 current.jump = true;
             }
@@ -315,6 +377,39 @@ public final class PvpBot {
         }
 
         lastDistance = Math.sqrt(p.distanceToSqr(target));
+
+        // ---- pattern sampling (players only) ----
+        if (target instanceof Player) {
+            OpponentModel m = modelFor(target);
+            if (now < pendingHitSampleUntil && target instanceof LivingEntity le
+                    && le.isBlocking() && !hitSampleShielded) {
+                hitSampleShielded = true;
+                m.shieldAfterHit++;
+            }
+            boolean onGround = target.onGround();
+            if (prevTargetOnGround && !onGround && lastDistance < 4.5 && now - lastHitTick > 8) {
+                m.jumpSamples++;
+            }
+            prevTargetOnGround = onGround;
+            if (now - lastHitTick == 5 && lastDistance > distAtOurHit + 1.0) {
+                m.retreatAfterHit++;
+            }
+            StringBuilder rd = new StringBuilder();
+            if (predictShield()) {
+                rd.append("shield ");
+            }
+            if (predictJump()) {
+                rd.append("jump ");
+            }
+            if (predictRetreat()) {
+                rd.append("retreat ");
+            }
+            readLabel = rd.toString().trim();
+            predictedShieldNow = predictShield() && now - lastHitTakenTick < 8;
+        } else {
+            readLabel = "";
+            predictedShieldNow = false;
+        }
 
         // ---- opponent cooldown tracking (from their swing animation) ----
         if (target instanceof LivingEntity opp) {
@@ -516,8 +611,9 @@ public final class PvpBot {
                 current.forward = true;
             }
         }
-        if (cfg.breakShields && t instanceof LivingEntity le && le.isBlocking()) {
-            // shield up: orbit them to get behind the guard
+        if (cfg.breakShields && t instanceof LivingEntity le
+                && (le.isBlocking() || predictedShieldNow)) {
+            // shield up (or predicted): orbit them to get behind the guard
             current.left = strafeDir > 0;
             current.right = strafeDir < 0;
             current.forward = dist > 2.2;
@@ -615,6 +711,22 @@ public final class PvpBot {
         } else {
             yaw = wantYaw;
             pitch = wantPitch;
+        }
+        if (cfg.humanize) {
+            // brainrot: rare quick glance, and a very rare 360 while combo-ing
+            if (now >= nextFlick) {
+                nextFlick = now + 80 + RNG.nextInt(160);
+                flickOffset = (RNG.nextFloat() - 0.5f) * 36f;
+            }
+            if (spinUntil <= now && combo > 0 && airborneSince >= 0 && RNG.nextInt(500) == 0) {
+                spinUntil = now + 4;
+            }
+            if (spinUntil > now) {
+                yaw += 90f; // 4 ticks = full 360
+            } else {
+                yaw += flickOffset;
+            }
+            flickOffset *= 0.55f;
         }
         p.setYRot(yaw);
         p.setXRot(Mth.clamp(pitch, -90, 90));
@@ -799,8 +911,10 @@ public final class PvpBot {
         // Crit jump: opportunistic only. It arms a jump, it never vetoes a
         // swing - if we land before the crit window we just hit normally.
         boolean targetHasIFrames = t instanceof LivingEntity le && le.hurtTime > 5;
+        // Read: they jump at us when we get close -> don't gift them an early crit.
+        boolean jumpRead = predictJump() && lastDistance < 3.2;
         if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.75f
-                && lastDistance > 2.0 && lastDistance < 3.4 && !targetHasIFrames
+                && lastDistance > 2.0 && lastDistance < 3.4 && !targetHasIFrames && !jumpRead
                 && RNG.nextFloat() < 0.6f) {
             critJumpTick = now;
             current.jump = true;
@@ -811,7 +925,9 @@ public final class PvpBot {
         }
 
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
-        boolean blockHold = targetBlocking && cfg.breakShields && !isBehind(t, p) && now >= punishUntil;
+        // Read: they shield right after hitting us -> orbit before they raise it.
+        boolean blockHold = (targetBlocking || predictedShieldNow) && cfg.breakShields
+                && !isBehind(t, p) && now >= punishUntil;
 
         float want = threshold;
         if (now < punishUntil || oppSwingAge <= 5 || p.hurtTime > 0) {
@@ -855,8 +971,12 @@ public final class PvpBot {
                 sprintCritChainUntil = now + 20; // sprint-crit chain
             }
             lastHitTick = now;
+            distAtOurHit = lastDistance;
             lastAttackWasCrit = wasCrit;
             critJumpCooldownUntil = now + 6;
+            if (predictRetreat()) {
+                noKbUntil = now + 10; // read: they back off after being hit -> chase
+            }
             threshold = rollThreshold();
             // occasionally hold the next swing one tick, like a hand
             attackDelayUntil = now + (cfg.humanize && RNG.nextInt(4) == 0 ? 1 : 0);
