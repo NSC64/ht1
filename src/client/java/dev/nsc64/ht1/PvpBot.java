@@ -77,6 +77,9 @@ public final class PvpBot {
     private static int critJumpCooldownUntil;
     private static boolean lastAttackWasCrit;
     private static int nextCollisionJump;
+    private static int nextBackpedal;
+    private static int lastUseItemTick = -10;
+    private static int consumeAttemptTick = -10;
 
     // opponent cooldown model, inferred from their swing animation
     // (LivingEntity.swingTime) and from hits we take. A sword is ready
@@ -490,8 +493,9 @@ public final class PvpBot {
             current.forward = true;
         } else if (pushing) {
             current.forward = true; // no-KB crit / disable counter: stay glued
-        } else if (dist < 1.2) {
-            current.backward = true; // only really too close
+        } else if (dist < 1.2 && now >= nextBackpedal) {
+            current.backward = true; // pulsed, never held: 2 ticks every 8
+            nextBackpedal = now + 8;
         } else {
             // In-and-out spacing, driven by their cooldown:
             //  - they just swung / are passive -> press in
@@ -507,8 +511,9 @@ public final class PvpBot {
             } else if (oppCanHit) {
                 // Hold the edge and strafe - don't moonwalk. Only peel out
                 // when literally jammed inside their hitbox.
-                if (dist < 1.2) {
+                if (dist < 1.2 && now >= nextBackpedal) {
                     current.backward = true;
+                    nextBackpedal = now + 8;
                 }
             } else if (dist > 2.4) {
                 current.forward = true; // their cooldown is down: press
@@ -746,7 +751,8 @@ public final class PvpBot {
         boolean theyCanSoon = oppSwingAge >= 6 && oppSwingAge < OPP_SWORD_COOLDOWN + 2;
         boolean wantBlock = near && (lastCooldown < 0.55f || targetBlocking || theyCanSoon
                 || (defensive && lastCooldown < 0.75f)) && critJumpTick < 0;
-        if (wantBlock && !p.isBlocking()) {
+        if (wantBlock && !p.isBlocking() && now - lastUseItemTick >= 4) {
+            lastUseItemTick = now;
             mc.gameMode.useItem(p, InteractionHand.OFF_HAND);
             rightClickFlashUntil = now + 2;
         } else if (!wantBlock && p.isBlocking()) {
@@ -972,6 +978,10 @@ public final class PvpBot {
         return best;
     }
 
+    static boolean isGapple(ItemStack s) {
+        return s.is(Items.GOLDEN_APPLE) || s.is(Items.ENCHANTED_GOLDEN_APPLE);
+    }
+
     private static int findPotionSlot(LocalPlayer p) {
         for (int i = 0; i < 9; i++) {
             if (usefulPotion(p.getInventory().getItem(i))) {
@@ -1000,14 +1010,26 @@ public final class PvpBot {
             stopHealing(p);
             return;
         }
+        boolean gapple = isGapple(p.getInventory().getItem(slot));
+        if (!gapple && p.getFoodData().getFoodLevel() >= 20) {
+            // regular food does nothing at full hunger: don't retry forever
+            stopHealing(p);
+            return;
+        }
         if (!consuming) {
             consuming = true;
             slotBeforeConsume = p.getInventory().getSelectedSlot();
         }
         selectSlot(p, slot);
-        if (!p.isUsingItem()) {
+        int now = p.tickCount;
+        if (!p.isUsingItem() && now - lastUseItemTick >= 2) {
+            lastUseItemTick = now;
+            consumeAttemptTick = now;
             mc.gameMode.useItem(p, InteractionHand.MAIN_HAND);
-            rightClickFlashUntil = p.tickCount + 2;
+            rightClickFlashUntil = now + 2;
+        } else if (!p.isUsingItem() && now - consumeAttemptTick > 6) {
+            // the item refused to start (not edible right now): give up
+            stopHealing(p);
         }
     }
 
