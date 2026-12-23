@@ -47,7 +47,6 @@ public final class PvpBot {
     private static int combo;
     private static int critJumpTick = -1;
     private static int sprintOffUntil;
-    private static int sTapUntil;
     private static int strafeDir = 1;
     private static int strafeSwitchTick;
     private static int strafePauseUntil;
@@ -345,13 +344,11 @@ public final class PvpBot {
                 }
                 boolean done = now - fleeSinceTick > 40
                         || noChaseTicks > 8
-                        || p.getHealth() > veryLow + 2;
+                        || p.getHealth() > veryLow + 2
+                        || fleeBlocked > 12; // cornered: fight
                 if (!done) {
                     stateLine = "retreating";
-                    aim(mc, p, target);
-                    retreat(mc, p, now);
-                    // bait: if they chase into reach, counter-crit them
-                    attack(mc, p, target, now);
+                    retreat(p, now);
                     return;
                 }
                 fleeing = false;
@@ -549,13 +546,10 @@ public final class PvpBot {
     }
 
     /**
-     * Fighting retreat: backpedal while staying aimed at the target, hop
-     * back, sidestep around obstacles instead of running into walls, and
-     * keep eating when there's room. Gives up and fights if cornered.
+     * Retreat like a human: turn away and run (sprint), hopping obstacles.
+     * Never backpedals. Ends via the caller when cornered or not chased.
      */
-    private static void retreat(Minecraft mc, LocalPlayer p, int now) {
-        Ht1Config cfg = Ht1Client.config;
-        current.backward = true;
+    private static void retreat(LocalPlayer p, int now) {
         // Track whether they're actually chasing (tick() ends the retreat
         // when they stop - being passive is worse than fighting).
         if (lastDistance < prevFleeDist - 0.05) {
@@ -564,24 +558,24 @@ public final class PvpBot {
             noChaseTicks++;
         }
         prevFleeDist = lastDistance;
-        if (now % 10 < 2 && p.onGround()) {
-            current.jump = true; // hop back
+
+        Vec3 away = p.position().subtract(target.position());
+        double len = Math.sqrt(away.x * away.x + away.z * away.z);
+        if (len > 0.001) {
+            float yaw = (float) Math.toDegrees(Math.atan2(-away.x / len, away.z / len));
+            p.setYRot(yaw);
+            p.yRotO = yaw;
         }
+        current.forward = true;
+        current.sprint = true;
         if (p.horizontalCollision) {
             fleeBlocked++;
-            current.left = strafeDir > 0;
-            current.right = strafeDir < 0;
-            if (p.onGround()) {
+            if (p.onGround() && now >= nextCollisionJump) {
                 current.jump = true;
-            }
-            if (fleeBlocked > 12) {
-                fleeing = false; // cornered: fight back
+                nextCollisionJump = now + 8;
             }
         } else if (fleeBlocked > 0) {
             fleeBlocked--;
-        }
-        if (cfg.heal && lastDistance > 8 && nearestThreat(p, 6) != target) {
-            healTick(mc, p, true);
         }
     }
 
@@ -871,7 +865,6 @@ public final class PvpBot {
             } else if (cfg.wTap && !targetAirborne) {
                 // W-tap reset: fresh sprint for the next sprint-knockback.
                 sprintOffUntil = now + 3;
-                sTapUntil = now + 1; // 1-tick S-tap, not a moonwalk
             } else if (!wasCrit) {
                 // combo opportunity: hold sprint to unlock sprint-crits
                 sprintCritChainUntil = now + 20;
@@ -897,10 +890,6 @@ public final class PvpBot {
             stateLine = "waiting";
         }
 
-        if (now <= sTapUntil) {
-            current.backward = true;
-            current.forward = false;
-        }
     }
 
 
