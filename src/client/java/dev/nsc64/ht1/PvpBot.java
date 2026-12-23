@@ -780,7 +780,15 @@ public final class PvpBot {
         Ht1Config cfg = Ht1Client.config;
         int now = p.tickCount;
         AABB bb = t.getBoundingBox();
-        Vec3 base = new Vec3(bb.getCenter().x, bb.minY + bb.getYsize() * 0.72, bb.getCenter().z);
+        Vec3 eyeNow = p.getEyePosition();
+        // Pythagorean aiming: aim at the nearest point of the hitbox, not a
+        // fixed chest height. If they're above you, that's their legs - the
+        // 3D distance is shortest there, so horizontal reach is maximal.
+        double aimY = Mth.clamp(eyeNow.y, bb.minY + 0.05, bb.maxY - 0.05);
+        if (Math.abs(aimY - eyeNow.y) < 0.6) {
+            aimY = bb.minY + bb.getYsize() * 0.72; // same height: normal chest aim
+        }
+        Vec3 base = new Vec3(bb.getCenter().x, aimY, bb.getCenter().z);
         double lead = Math.min(4.0, lastDistance * 0.35) * cfg.prediction;
         Vec3 predicted = base.add(t.getDeltaMovement().scale(lead));
 
@@ -1010,11 +1018,11 @@ public final class PvpBot {
         //    (a normal hit while they're airborne pushes them away before
         //    their crit resolves), or crouch so their head-aim misses
         if (airborneSince >= 0 && t instanceof LivingEntity vf && vf.getDeltaMovement().y < -0.02
-                && lastDistance < 3.2) {
+                && lastDistance < 3.0) {
             if (p.onGround() && cd >= 0.8f) {
-                wantOverrideTrade = now + 3;
-            } else if (p.onGround() && tier().allows(4)) {
-                dodgeUntil = now + 4;
+                wantOverrideTrade = now + 3; // hit them before the crit resolves
+            } else if (p.onGround() && cd < 0.6f && tier().allows(4)) {
+                dodgeUntil = now + 3; // can't trade: dodge for 3 ticks only
             }
         }
 
@@ -1024,14 +1032,13 @@ public final class PvpBot {
         if (airborneSince >= 0 && t instanceof LivingEntity vl && vl.getDeltaMovement().y > 0.02
                 && lastDistance < 3.5) {
             if (hpAdvantage && p.onGround() && RNG.nextFloat() < 0.5f) {
-                current.jump = true;
-            } else if (!hpAdvantage && tier().allows(6)) {
-                dodgeUntil = now + 5;
+                current.jump = true; // QZ protocol: match the jump
             }
+            // No crouching here: they haven't committed to a crit yet, and
+            // shifting early just hands them a free hit.
         }
         if (now < dodgeUntil) {
-            current.shift = true; // crouch-dodge: depresses the head hurtbox
-            current.forward = false;
+            current.shift = true; // crouch-dodge only during their falling crit
         }
 
         // Uppercut: sprint-jump at them from just out of reach; the burst of
