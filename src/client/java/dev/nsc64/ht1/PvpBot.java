@@ -98,6 +98,8 @@ public final class PvpBot {
     private static int dodgeUntil;
     private static int nextDodge;
     private static boolean oppAimingAtUs;
+    private static float aimOverYaw;
+    private static float aimOverPitch;
     private static int ourPing = -1;
     private static int targetPing = -1;
     private static int pingUpdatedTick;
@@ -465,6 +467,11 @@ public final class PvpBot {
             totemForTarget = -1;
             airborneSince = -1;
             sHoldUntil = 0; // a new opponent is never a reason to keep holding S
+            dodgeUntil = 0;
+            nextDodge = 0;
+            aimOverYaw = 0;
+            aimOverPitch = 0;
+            nextPredictiveJump = 0;
             // human reaction time before the first swing on a new target
             Tier tr = tier();
             attackDelayUntil = now + (cfg.humanize
@@ -581,7 +588,10 @@ public final class PvpBot {
         if (turnbackUntil > 0 && now >= turnbackUntil) {
             turnbackUntil = 0;
             punishUntil = now + 10;
-            current.jump = true; // jump-crit as we turn back
+            // Only commit the jump-crit if their swing isn't waiting for us.
+            if (!(opponentLookingAtUs(target, p) && oppSwingAge >= OPP_SWORD_COOLDOWN - 4)) {
+                current.jump = true; // jump-crit as we turn back
+            }
         }
         if (turnbackUntil == 0 && target instanceof Player && now >= turnbackCooldownUntil
                 && lastDistance > 3.0 && lastDistance < 4.5 && lastCooldown > 0.8f
@@ -686,6 +696,10 @@ public final class PvpBot {
         combo = 0;
         critJumpTick = -1;
         fleeing = false;
+        dodgeUntil = 0;
+        nextDodge = 0;
+        aimOverYaw = 0;
+        aimOverPitch = 0;
     }
 
     // ---------------- targeting ----------------
@@ -915,6 +929,17 @@ public final class PvpBot {
                     (RNG.nextDouble() - 0.5) * jitter,
                     (RNG.nextDouble() - 0.5) * jitter * 0.8,
                     (RNG.nextDouble() - 0.5) * jitter);
+            // Small overshoot/undershoot: every so often the crosshair goes
+            // a fraction past (or short of) the target before settling, the
+            // way a hand on a mouse does. Bigger in stealth mode.
+            if (RNG.nextFloat() < 0.32f) {
+                float mag = 0.5f + RNG.nextFloat() * (stealth() ? 1.6f : 1.1f);
+                aimOverYaw = (RNG.nextBoolean() ? 1 : -1) * mag;
+                aimOverPitch = (RNG.nextBoolean() ? 1 : -1) * mag * 0.55f;
+            } else {
+                aimOverYaw = 0;
+                aimOverPitch = 0;
+            }
         }
         Vec3 to = cfg.humanize && aimError != null ? predicted.add(aimError) : predicted;
 
@@ -923,8 +948,8 @@ public final class PvpBot {
         double dy = to.y - from.y;
         double dz = to.z - from.z;
         double horiz = Math.sqrt(dx * dx + dz * dz);
-        float wantYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-        float wantPitch = (float) Math.toDegrees(Math.atan2(-dy, horiz));
+        float wantYaw = (float) Math.toDegrees(Math.atan2(-dx, dz)) + aimOverYaw;
+        float wantPitch = (float) Math.toDegrees(Math.atan2(-dy, horiz)) + aimOverPitch;
 
         float yaw;
         float pitch;
@@ -932,8 +957,13 @@ public final class PvpBot {
             // flick when far off, then a damped settle: like a hand on a mouse
             float absYaw = Math.abs(Mth.wrapDegrees(wantYaw - p.getYRot()));
             float absPitch = Math.abs(Mth.wrapDegrees(wantPitch - p.getXRot()));
-            float gainYaw = absYaw > 25 ? 0.85f : 0.6f + RNG.nextFloat() * 0.15f;
-            float gainPitch = absPitch > 20 ? 0.9f : 0.65f + RNG.nextFloat() * 0.15f;
+            // occasional gain > 1 deliberately overshoots the target a bit
+            boolean overYaw = RNG.nextFloat() < 0.06f;
+            float gainYaw = absYaw > 25 ? 0.85f
+                    : overYaw ? 1.03f + RNG.nextFloat() * 0.07f
+                    : 0.58f + RNG.nextFloat() * 0.16f;
+            float gainPitch = absPitch > 20 ? 0.9f
+                    : 0.62f + RNG.nextFloat() * 0.16f;
             // hard human caps: no 55-degree snaps, ever
             float aimCap = (float) Math.min(cfg.aimSpeed, tier().aimCap());
             if (stealth()) {
@@ -1126,21 +1156,37 @@ public final class PvpBot {
         boolean rising = !p.onGround() && p.getDeltaMovement().y > 0.02;
         boolean hpAdvantage = t instanceof LivingEntity hl && p.getHealth() > hl.getHealth() + 4;
 
+        boolean theyAimAtUs = opponentLookingAtUs(t, p);
+        oppAimingAtUs = theyAimAtUs;
+        // oppSwingAge is 99 when we have not seen a swing yet or in 5s.
+        // That means UNKNOWN, not "about to hit" - treating it as ready
+        // made the bot crouch at match start and jump every 12 ticks.
+        boolean swingKnown = oppSwingAge < 99;
+        // They can hit us now-ish: swing ready from our observation, facing
+        // us, and close enough for sword reach (plus a little approach room).
+        boolean oppThreat = theyAimAtUs && lastDistance < 3.9
+                && (!swingKnown || oppSwingAge >= OPP_SWORD_COOLDOWN - 4);
+
         // Anti-crit: never just eat jump crits.
         //  - they are coming DOWN at us: hit them first with a sprint hit
         //    (a normal hit while they're airborne pushes them away before
         //    their crit resolves), or crouch so their head-aim misses
-        if (airborneSince >= 0 && t instanceof LivingEntity vf && vf.getDeltaMovement().y < -0.02
-                && lastDistance < 3.0) {
+        Vec3 targetVel = t.getDeltaMovement();
+        boolean fallingAtUs = t instanceof LivingEntity vf
+                && vf.getDeltaMovement().y < -0.08
+                && lastDistance < 2.9
+                && (targetVel.horizontalDistanceSqr() > 0.002
+                    ? targetVel.dot(p.position().subtract(t.position()).normalize()) >= -0.05
+                    : lastDistance < 2.2);
+        if (airborneSince >= 0 && fallingAtUs) {
             if (p.onGround() && cd >= 0.8f) {
                 wantOverrideTrade = now + 3; // hit them before the crit resolves
             } else if (p.onGround() && t instanceof Player && now >= nextDodge
-                    && oppSwingAge >= OPP_SWORD_COOLDOWN - 3
-                    && opponentLookingAtUs(t, p)) {
-                // Can't trade AND their hit can actually land: crouch so
-                // their falling crit aims over our lowered head hurtbox.
-                // Once per crit, 2 ticks, then 15t.
-                dodgeUntil = now + 2;
+                    && swingKnown && oppSwingAge >= OPP_SWORD_COOLDOWN - 1
+                    && theyAimAtUs) {
+                // Can't trade AND their falling crit can actually land on
+                // us: 1 tick of crouch lowers the head hurtbox, 15t cooldown.
+                dodgeUntil = now + 1;
                 nextDodge = now + 15;
             }
         }
@@ -1153,7 +1199,7 @@ public final class PvpBot {
         //  - behind on HP: crouch-dodge; the lowered head hurtbox negates their crit
         if (airborneSince >= 0 && t instanceof LivingEntity vl && vl.getDeltaMovement().y > 0.02
                 && lastDistance < 3.5) {
-            if (hpAdvantage && p.onGround() && RNG.nextFloat() < 0.5f) {
+            if (hpAdvantage && p.onGround() && !oppThreat && RNG.nextFloat() < 0.5f) {
                 current.jump = true; // QZ protocol: match the jump
             }
             // No crouching here: they haven't committed to a crit yet, and
@@ -1161,22 +1207,23 @@ public final class PvpBot {
         }
 
         // Uppercut: sprint-jump at them from just out of reach; the burst of
-        // speed closes the gap faster than they expect.
+        // speed closes the gap faster than they expect. Never into a ready
+        // swing - that just feeds them a free hit.
         if (p.onGround() && now > sprintOffUntil && lastDistance > 2.9 && lastDistance < 4.5
-                && tier().allows(5) && RNG.nextFloat() < 0.25f) {
+                && !oppThreat && tier().allows(5) && RNG.nextFloat() < 0.25f) {
             current.jump = true;
         }
 
-        // Crit jump: opportunistic only. It arms a jump, it never vetoes a
-        // swing - if we land before the crit window we just hit normally.
+        // Crit jump: opportunistic only, and only into a real window. If
+        // their swing is ready and they're looking at us, jump-critting
+        // just means eating a hit mid-jump on repeat - trade on the ground
+        // instead (sprint hit) or wait for their cooldown.
         boolean targetHasIFrames = t instanceof LivingEntity le && le.hurtTime > 5;
         // Read: they jump at us when we get close -> don't gift them an early crit.
         boolean jumpRead = predictJump() && lastDistance < 3.2;
-        // Don't jump into someone who can still hit you: they just hit us mid-jump.
-        boolean oppCanHit = oppSwingAge >= OPP_SWORD_COOLDOWN - 2;
         if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.75f
                 && lastDistance > 2.0 && lastDistance < 3.4 && !targetHasIFrames && !jumpRead
-                && !(oppCanHit && lastDistance < 2.8) && !hpAdvantage
+                && !oppThreat && !hpAdvantage
                 && tier().allows(4) && RNG.nextFloat() < 0.6f) {
             critJumpTick = now;
             current.jump = true;
@@ -1187,18 +1234,17 @@ public final class PvpBot {
         }
 
         boolean targetBlocking = t instanceof LivingEntity le && le.isBlocking();
-        boolean theyAimAtUs = opponentLookingAtUs(t, p);
-        oppAimingAtUs = theyAimAtUs;
 
-        // Predictive jump-reset: if their attack is about to land (cooldown
-        // almost back, aimed at us, in reach - or the Markov model says
-        // ATTACK next), jump NOW so the hit lands while we're rising and
-        // the knockback is absorbed vertically.
-        boolean attackIncoming = (oppSwingAge >= OPP_SWORD_COOLDOWN - 2 && theyAimAtUs && lastDistance < 3.2)
-                || markovNext == OppState.ATTACK;
+        // Predictive jump-reset: jump before a hit only when the Markov
+        // model predicts ATTACK and they're aimed at us in reach. (The old
+        // "cooldown nearly ready" and "just swung" triggers fired every
+        // ~12t / after every swing, turning the bot into a hopping pinata;
+        // reactive jumpReset already covers the actual hit.)
+        boolean attackIncoming = markovNext == OppState.ATTACK
+                && theyAimAtUs && lastDistance < 3.2;
         if (attackIncoming && p.onGround() && now >= nextPredictiveJump && tier().allows(6)) {
             current.jump = true;
-            nextPredictiveJump = now + 12;
+            nextPredictiveJump = now + 20;
         }
         // Walkthrough timing: from inside/behind the hitbox a hit lands
         // regardless of the shield, so never hold the swing there.
