@@ -858,8 +858,10 @@ public final class PvpBot {
             wallStuck = 0;
         }
         // Sprint only while actually moving - the server never sees a
-        // sprinting-but-standing player from a vanilla client.
-        boolean wantSprint = critJumpTick >= 0 ? now < sprintCritChainUntil : now > sprintOffUntil;
+        // sprinting-but-standing player from a vanilla client. And NEVER
+        // sprint during a crit jump: vanilla canCriticalAttack requires
+        // !isSprinting(), so sprinting makes the crit silently fail.
+        boolean wantSprint = critJumpTick < 0 && now > sprintOffUntil;
         current.sprint = wantSprint && !current.shift
                 && (current.forward || current.left || current.right);
     }
@@ -1135,7 +1137,15 @@ public final class PvpBot {
         double reach = Math.min(cfg.attackRange, 2.9) - (cfg.humanize ? RNG.nextDouble() * 0.1 : 0);
         boolean inReach = eyeDistance(p, t) <= reach;
         boolean los = p.hasLineOfSight(t);
-        boolean vulnerable = !(t instanceof LivingEntity le) || le.hurtTime <= 1;
+        // 1.21.11 i-frames ("red mode"): hurtServer ignores damage <= lastHurt
+        // while invulnerableTime > 10. The client receives invulnerableTime=20
+        // on the damage event, so this is the exact server immunity window.
+        // Lead by half our ping (in ticks) so the swing arrives on the first
+        // vulnerable server tick instead of one tick late (max 2t).
+        int pingLead = ourPing > 0 ? Math.min(2, ourPing / 100) : 0;
+        boolean targetRed = t instanceof LivingEntity tle && tle.invulnerableTime > 10;
+        boolean vulnerable = !(t instanceof LivingEntity tle)
+                || tle.invulnerableTime <= 10 + pingLead;
 
         boolean wasAirborne = airborneSince >= 0;
         if (t instanceof LivingEntity le && !le.onGround()) {
@@ -1218,15 +1228,18 @@ public final class PvpBot {
         // their swing is ready and they're looking at us, jump-critting
         // just means eating a hit mid-jump on repeat - trade on the ground
         // instead (sprint hit) or wait for their cooldown.
-        boolean targetHasIFrames = t instanceof LivingEntity le && le.hurtTime > 5;
         // Read: they jump at us when we get close -> don't gift them an early crit.
         boolean jumpRead = predictJump() && lastDistance < 3.2;
+        // Don't waste a jump at a target in red mode (i-frames) either: by
+        // the time we land they may still be immune and the jump was free.
         if (cfg.crit && critJumpTick < 0 && p.onGround() && cd > 0.75f
-                && lastDistance > 2.0 && lastDistance < 3.4 && !targetHasIFrames && !jumpRead
+                && now >= critJumpCooldownUntil
+                && lastDistance > 2.0 && lastDistance < 3.4 && !targetRed && !jumpRead
                 && !oppThreat && !hpAdvantage
                 && tier().allows(4) && RNG.nextFloat() < 0.6f) {
             critJumpTick = now;
             current.jump = true;
+            current.sprint = false; // sprinting on the jump tick would cancel the crit
         }
         boolean critReady = critJumpTick >= 0 && falling;
         if (critJumpTick >= 0 && (now - critJumpTick > 14 || (!falling && now - critJumpTick > 6))) {
@@ -1308,19 +1321,26 @@ public final class PvpBot {
         if (rising && inReach) {
             want = Math.min(want, 0.8f); // uppercut: KB hit while still going up
         }
-        if (defensive && lastDistance < 2.5) {
-            want = Math.min(want, 0.55f); // spam-click to break their sprint
-        }
-
         if (now < wantOverrideTrade) {
             want = Math.min(want, 0.8f); // trade into their falling crit
+        }
+        // If we're falling with a crit armed (or were knocked into the air
+        // and are coming back down), wait for the >0.9 attack strength that
+        // vanilla canCriticalAttack requires - swinging at 0.86 turns the
+        // crit into a normal hit and eats the i-frame window.
+        if (critReady || (falling && critPossible(p, t))) {
+            want = Math.max(want, 0.91f);
         }
         // facing is evaluated against the rotation the server already has
         // (start of this tick), so an attack can never look like killaura
         // even though we aim every tick.
+        // NEVER swing while they're in red mode: in 1.21.11 the hit is
+        // fully ignored but still resets our sword cooldown. Hold full
+        // charge and hit on the first tick after invulnerableTime drops.
+        boolean waitCrit = critReady && !critPossible(p, t);
         boolean canHit = cd >= want && facing && inReach && los && !blockHold
-                && (vulnerable || cd >= 0.99f);
-        canHitNow = cd >= 0.9f && facing && inReach && vulnerable && los;
+                && vulnerable && !waitCrit;
+        canHitNow = cd > 0.9f && facing && inReach && vulnerable && los;
 
         if (canHit && now < attackDelayUntil) {
             stateLine = "reacting"; // human reaction time, only ever a few ticks
@@ -1337,7 +1357,8 @@ public final class PvpBot {
             p.swing(InteractionHand.MAIN_HAND);
             leftClickFlashUntil = now + 2;
             combo++;
-            boolean wasCrit = critReady;
+            // Exact vanilla crit check at the moment the attack is sent.
+            boolean wasCrit = critPossible(p, t);
             critJumpTick = -1;
             if (wasCrit) {
                 noKbUntil = now + 6; // no-KB crit: keep pushing into them
@@ -1388,6 +1409,15 @@ public final class PvpBot {
             }
         }
         return false;
+    }
+
+    /** Exact clone of vanilla Player.canCriticalAttack conditions. */
+    private static boolean critPossible(LocalPlayer p, Entity t) {
+        return t instanceof LivingEntity
+                && p.fallDistance > 0 && !p.onGround()
+                && !p.onClimbable() && !p.isInWater()
+                && !p.isMobilityRestricted() && !p.isPassenger()
+                && !p.isSprinting();
     }
 
     /** True when there's a wall right behind the target (their knockback stacks). */
